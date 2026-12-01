@@ -12,12 +12,12 @@ offset_detection 引数として正しく伝わり、ON/OFF でレイヤー構�
 
 対応する受入条件（ユーザー承認済み）:
     1. offset_detection=None（チェックボックスOFF相当）の場合、移動した図形群は
-       従来どおり OLD_DELETED/NEW_ADDED として検出される
+       従来どおり DELETED/ADDED として検出される
        （UNCHANGED_OFFSET系レイヤーは作られない）。
     2. offset_detection が指定され（チェックボックスON相当）、しきい値
        （min_matches・min_distinct_shapes）を満たす移動が検出された場合、
-       その図形群は OLD_UNCHANGED_OFFSET/NEW_UNCHANGED_OFFSET に分類され、
-       OLD_DELETED/NEW_ADDED からは除外される。
+       その図形群は UNCHANGED_OFFSET_OLD/UNCHANGED_OFFSET_NEW に分類され、
+       DELETED/ADDED からは除外される。
     3. entity_counts の unchanged_offset_entities（NEW側）・
        unchanged_offset_old_entities（OLD側）が検出件数を反映する。
     4. Master台帳の Unchanged Offset Entities 列に NEW側の件数が記録される
@@ -99,7 +99,7 @@ def _low_threshold_config():
 
 
 def test_offset_detection_none_keeps_moved_block_as_deleted_and_added():
-    """offset_detection=None の場合、移動したブロックは OLD_DELETED/NEW_ADDED の
+    """offset_detection=None の場合、移動したブロックは DELETED/ADDED の
     まま検出される（UNCHANGED_OFFSET系レイヤーは作られない）。"""
     with tempfile.TemporaryDirectory() as d:
         pairs = _build_moved_block_pair(d)
@@ -117,8 +117,8 @@ def test_offset_detection_none_keeps_moved_block_as_deleted_and_added():
 
 def test_offset_detection_enabled_reclassifies_moved_block_as_unchanged_offset():
     """offset_detection を指定すると、しきい値を満たす移動ブロックが
-    OLD_UNCHANGED_OFFSET/NEW_UNCHANGED_OFFSET に分類され、
-    OLD_DELETED/NEW_ADDED からは除外される。"""
+    UNCHANGED_OFFSET_OLD/UNCHANGED_OFFSET_NEW に分類され、
+    DELETED/ADDED からは除外される。"""
     with tempfile.TemporaryDirectory() as d:
         pairs = _build_moved_block_pair(d)
         _, results, _, _, _ = create_diff_zip(pairs, offset_detection=_low_threshold_config())

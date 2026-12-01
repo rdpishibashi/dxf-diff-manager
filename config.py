@@ -52,18 +52,15 @@ class DiffConfig:
     # レイヤー色設定（AutoCADカラーインデックス）
     #   1=赤 / 2=黄 / 3=緑 / 4=シアン / 5=青 / 6=マゼンタ / 7=白・黒 / 8=灰 / 9=明灰
     #
-    #   2026-09-18、オフセット補正機能の組み込みに伴い、差分DXFを7レイヤー構成に
-    #   変更（DXF-visual-diffから移植）。外部CADソフトでの閲覧を前提に、
-    #   「OLD_ALLを1枚ONにすれば流用元ファイルの全図形が色の区別つきで再現できる」
-    #   「NEW_ALLを1枚ONにすれば流用先ファイルの全図形が色の区別つきで再現できる」
-    #   ようにした。DXFの色はレイヤー属性ではなくエンティティ属性として
-    #   各図形に直接書き込まれるため、1レイヤーに複数カテゴリが混在しても
-    #   色による区別は失われない。
-    DEFAULT_DELETED_COLOR = 6             # OLD_DELETED（削除図形。流用元図面のみに存在）
-    DEFAULT_ADDED_COLOR = 4               # NEW_ADDED（追加図形。流用先図面のみに存在）
+    #   差分DXFは5レイヤー構成（ADDED/DELETED/UNCHANGED/UNCHANGED_OFFSET_OLD/
+    #   UNCHANGED_OFFSET_NEW）。各図形は1つのレイヤーにだけ入り、色はレイヤーに持たせて
+    #   図形は BYLAYER にする（外部CADでレイヤーの色を変えれば表示の色を変えられる）。
+    #   旧図・新図はレイヤーの組み合わせで見る。
+    DEFAULT_DELETED_COLOR = 6             # DELETED（削除図形。流用元図面のみに存在）
+    DEFAULT_ADDED_COLOR = 4               # ADDED（追加図形。流用先図面のみに存在）
     DEFAULT_UNCHANGED_COLOR = 7           # UNCHANGED（変更なし図形。OLD/NEW共通1レイヤー）
-    DEFAULT_UNCHANGED_OFFSET_OLD_COLOR = 8  # OLD_UNCHANGED_OFFSET（オフセット一致・OLD側旧位置。濃灰）
-    DEFAULT_UNCHANGED_OFFSET_NEW_COLOR = 9  # NEW_UNCHANGED_OFFSET（オフセット一致・NEW側新位置。明灰）
+    DEFAULT_UNCHANGED_OFFSET_OLD_COLOR = 8  # UNCHANGED_OFFSET_OLD（オフセット一致・OLD側旧位置。濃灰）
+    DEFAULT_UNCHANGED_OFFSET_NEW_COLOR = 9  # UNCHANGED_OFFSET_NEW（オフセット一致・NEW側新位置。明灰）
 
     # ── オフセット補正の自動検出（2026-09-18、DXF-visual-diffから移植）──
     #   ファイルOLD・NEWで一致しなかった図形どうしを、位置に依存しない「形状」で
@@ -177,19 +174,19 @@ class HelpText:
         "7. ZIPには、差分DXFファイル、変更されたラベルリスト、更新された図面管理台帳が含まれます。",
         "",
         "**出力DXFファイルの内容：**",
-        "外部CADソフトで開いた直後は「NEW_ALL」「OLD_ALL」の2枚だけが表示された状態になり、"
-        "「NEW_ALL」で流用先図面の全体が、「OLD_ALL」で流用元図面の全体が、"
-        "それぞれ変更箇所の色分けつきで再現されます。"
-        "詳細を個別に確認したい場合は、以下の各レイヤー（既定では非表示）の"
-        "ON/OFFによって表示を切り替えてください。",
-        "- NEW_ADDED (デフォルト色: シアン): 流用先図面にのみ存在する要素（追加された図形要素）",
-        "- OLD_DELETED (デフォルト色: マゼンタ): 流用元図面にのみ存在する要素（削除された図形要素）",
+        "外部CADソフトで開いた直後は、UNCHANGED_OFFSET_OLD 以外のレイヤーが表示されています"
+        "（流用先図面の全体と、削除された図形が見えます）。"
+        "レイヤーのON/OFFを組み合わせて、見たい内容に切り替えてください。"
+        "流用元図面の全体は DELETED・UNCHANGED・UNCHANGED_OFFSET_OLD、"
+        "流用先図面の全体は ADDED・UNCHANGED・UNCHANGED_OFFSET_NEW、"
+        "変更箇所だけなら ADDED・DELETED をONにします。"
+        "図形の色はレイヤーの色に従うので、CADでレイヤーの色を変えれば表示の色を変えられます。",
+        "- ADDED (デフォルト色: シアン): 流用先図面にのみ存在する要素（追加された図形要素）",
+        "- DELETED (デフォルト色: マゼンタ): 流用元図面にのみ存在する要素（削除された図形要素）",
         "- UNCHANGED (デフォルト色: 白): 両方の図面に存在し変更がない図形要素",
-        "- OLD_UNCHANGED_OFFSET (デフォルト色: 濃グレー) / NEW_UNCHANGED_OFFSET (デフォルト色: 明グレー): "
+        "- UNCHANGED_OFFSET_OLD (デフォルト色: 濃グレー、既定では非表示) / UNCHANGED_OFFSET_NEW (デフォルト色: 明グレー): "
         "「オフセット補正を行う」を有効にした場合、一部の図形だけが平行移動している"
         "図形グループを自動検出して変化なしと判断した要素（それぞれ流用元・流用先の座標で描画）",
-        "- OLD_ALL / NEW_ALL: 上記レイヤーのうち、流用元(OLD)、流用先(NEW)図面の"
-        "再現に必要なものを合成して表示",
         "",
         "**注意事項：**",
         "- 流用元・流用先ペアリングでは両者間でのみの比較です（流用元内、流用先内ではペアリングしません）。",

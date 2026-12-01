@@ -1587,8 +1587,8 @@ def render_step3_diff(complete_pairs):
             "ONにすると、変更がなく平行移動した一定の回路ブロックを「変化なし」と"
             "判断します。回路ブロックがまるごと別の位置に移動した場合、座標単位の"
             "比較では「削除＋追加」として検出されますが、この機能を有効にすると"
-            "自動検出したオフセット（移動量）で一致する図形を OLD_UNCHANGED_OFFSET/"
-            "NEW_UNCHANGED_OFFSET レイヤーに分類し、図面管理台帳の Unchanged Offset "
+            "自動検出したオフセット（移動量）で一致する図形を UNCHANGED_OFFSET_OLD/"
+            "UNCHANGED_OFFSET_NEW レイヤーに分類し、図面管理台帳の Unchanged Offset "
             "Entities 列にも記録します（diff_labels.xlsx のラベル比較には影響しません）。"
             "差分検出処理時間が長くなります。"
         ),
@@ -2012,15 +2012,16 @@ def render_step3_diff(complete_pairs):
             )
             st.info(f"""
                 **生成されたファイルについて：**
-                開いた直後は「NEW_ALL」「OLD_ALL」の2枚だけが表示され、その他のレイヤー
-                （NEW_ADDED/OLD_DELETED/UNCHANGED/OLD_UNCHANGED_OFFSET/
-                NEW_UNCHANGED_OFFSET）は既定で非表示です。必要に応じて手動でON/OFFを切り替えてください。
-                - NEW_ADDED: 流用先図面にのみ存在する要素（追加された図形, 完全新規図面は全要素）
-                - OLD_DELETED: 流用元図面にのみ存在する要素（削除された図形）
+                開いた直後は UNCHANGED_OFFSET_OLD 以外のレイヤーが表示されています。
+                レイヤーのON/OFFを組み合わせて見たい内容に切り替えてください
+                （流用元の全体: DELETED+UNCHANGED+UNCHANGED_OFFSET_OLD、
+                流用先の全体: ADDED+UNCHANGED+UNCHANGED_OFFSET_NEW、変更箇所だけ: ADDED+DELETED）。
+                図形の色はレイヤーの色に従います。
+                - ADDED: 流用先図面にのみ存在する要素（追加された図形, 完全新規図面は全要素）
+                - DELETED: 流用元図面にのみ存在する要素（削除された図形）
                 - UNCHANGED: 両方の図面に存在し変更がない図形
-                - OLD_UNCHANGED_OFFSET / NEW_UNCHANGED_OFFSET: オフセット補正で変更がないと判断した図形
-                （それぞれ流用元・流用先の座標で描画）
-                - OLD_ALL / NEW_ALL: 流用元(OLD)、流用先(NEW)の図面を上記のレイヤーを合成した図面
+                - UNCHANGED_OFFSET_OLD / UNCHANGED_OFFSET_NEW: オフセット補正で変更がないと判断した図形
+                （それぞれ流用元・流用先の座標で描画。UNCHANGED_OFFSET_OLD は既定で非表示）
                 - diff_labels.xlsx: 各図面の変更ラベル一覧（シート名は新図面の図番）
                 - オフセット補正: {offset_note}
                 """)
