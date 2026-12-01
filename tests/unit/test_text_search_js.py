@@ -90,6 +90,52 @@ def test_js_normalization_matches_python_normalization(node_result):
         assert js_norm == dxf_preview.normalize_search_text(text), text
 
 
+_HITBOX_RUNNER = r"""
+const vm = require('vm');
+const fs = require('fs');
+const block = fs.readFileSync(process.argv[2], 'utf8');
+const cases = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
+const c = {};
+vm.createContext(c); vm.runInContext(block, c);
+console.log(JSON.stringify(cases.map((k) => c.hitBox(k.b, k.view))));
+"""
+
+# (文字の矩形 [x, y, w, h], 表示幅)。全体表示（幅 1,000,000）の小さな文字／拡大して文字が画面に大きく映る場合
+HITBOX_CASES = [
+    ([401851, 251058, 3310, 4096], 1_000_000),   # 三角形の中の小さな文字（全体表示で幅3px・高さ4px程度）
+    ([633192, 444488, 2520, 3343], 1_000_000),
+    ([401851, 251058, 3310, 4096], 10_000),      # 100倍に拡大: 文字に合わせた余白（高さの0.3倍）に戻る
+    ([100, 200, 1000, 400], 20_000),
+]
+
+
+def test_hit_box_is_never_a_dot_and_shrinks_to_the_text_when_zoomed_in(tmp_path):
+    """枠は、全体表示で数 px にしかならない文字でも表示幅の 1/60 以上の大きさで、拡大すれば文字の外側 0.3 倍の余白に戻る。
+
+    以前は余白が小さく、全体表示では小さな文字（三角形の中の改訂記号など）の枠が点に見えて検索が効いていないように見えた。
+    """
+    if NODE is None:
+        pytest.skip("node が見つからない（照合の JS は Node でしか検証できない）")
+    js = dxf_preview._SEARCH_JS
+    block = js[js.index(BEGIN): js.index(END) + len(END)]
+    (tmp_path / "block.js").write_text(block, encoding="utf-8")
+    (tmp_path / "cases.json").write_text(
+        json.dumps([{"b": b, "view": v} for b, v in HITBOX_CASES]), encoding="utf-8")
+    (tmp_path / "run.js").write_text(_HITBOX_RUNNER, encoding="utf-8")
+    proc = subprocess.run([NODE, str(tmp_path / "run.js"), str(tmp_path / "block.js"), str(tmp_path / "cases.json")],
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    boxes = json.loads(proc.stdout)
+    for (b, view), (x, y, w, h) in zip(HITBOX_CASES, boxes):
+        # 文字の中心に置かれ、文字を含む
+        assert x + w / 2 == pytest.approx(b[0] + b[2] / 2) and y + h / 2 == pytest.approx(b[1] + b[3] / 2)
+        assert x <= b[0] and y <= b[1] and x + w >= b[0] + b[2] and y + h >= b[1] + b[3]
+        # 点にならない（表示幅の 1/60 ＝ 幅 1000px の画面で約 17px 以上）か、文字の外側 0.3 倍の余白
+        assert (w >= view / 60 and h >= view / 60) or (w == pytest.approx(b[2] + 0.6 * b[3]) and h == pytest.approx(1.6 * b[3]))
+    assert boxes[0][2] >= 1_000_000 / 60                      # 全体表示の小さな文字
+    assert boxes[2][2] == pytest.approx(3310 + 0.6 * 4096)    # 拡大すると文字に合わせた余白に戻る
+
+
 def test_search_js_block_markers_are_unique_and_zoom_markers_untouched():
     """Search の目印は1回ずつ。ズーム感度の目印（`// zoom-sens:`）は Search の JS に混ぜない。"""
     js = dxf_preview._SEARCH_JS

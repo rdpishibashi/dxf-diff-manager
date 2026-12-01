@@ -221,6 +221,31 @@ def test_index_json_is_valid_and_survives_script_end_tag_in_text():
     assert html_text.count("</script>") == 3  # 本体 JS・索引・Search JS の3つだけ
 
 
+@pytest.mark.parametrize("diff", [False, True], ids=["plain", "diff"])
+def test_popup_snapshot_contains_search_index_script_and_style(diff):
+    """別ウィンドウに Search が効く: 別ウィンドウは viewer の JS が実行された時点の文書（`outerHTML`）から作られるので、
+    索引・Search の JS・CSS はそれより前（viewer の JS の手前）に置かれている。
+
+    以前は viewer の JS の後ろに置いていたため、別ウィンドウには Search 欄だけがあり、押しても何も起きなかった。
+    ここでは「viewer の JS を含む、その直前までの HTML」を別ウィンドウの文書とみなして調べる。
+    """
+    from model import dxf_preview
+
+    if diff:
+        result = render_layers_svg(_to_bytes(_diff_doc()), collect_texts=True)
+        html_text = build_viewer_html(result, search_panel=True)
+    else:
+        result = render_drawing_svg(_to_bytes(_plain_doc()), collect_texts=True)
+        html_text = build_viewer_html(result, layer_panel=False, search_panel=True)
+    viewer_script = f"<script>{dxf_preview._VIEWER_JS}</script>"
+    assert html_text.count(viewer_script) == 1
+    snapshot = html_text[: html_text.index(viewer_script) + len(viewer_script)]
+    for needed in ('id="text-index"', "// text-search:begin", "#search-hits rect", 'id="search-hits"',
+                   "data-search-run", "data-search-clear"):
+        assert needed in snapshot, needed
+    assert snapshot.count("<script") == snapshot.count("</script>")  # 取り込んだ範囲で script が閉じている
+
+
 def test_default_html_has_no_search_traces():
     """既定（search_panel=False）の HTML に Search の要素・索引・スタイルは無い（collect_texts だけでも同じ）。"""
     data = _to_bytes(_plain_doc())
