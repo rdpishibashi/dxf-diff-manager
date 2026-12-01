@@ -190,7 +190,7 @@ def test_search_panel_html_has_search_ui_index_and_hit_group():
     data = _to_bytes(_plain_doc())
     html_text = build_viewer_html(render_drawing_svg(data, collect_texts=True), layer_panel=False, search_panel=True)
     for marker in ("<h4>Search</h4>", "data-search-q", "data-search-case", "data-search-exact",
-                   "data-search-run", "data-search-clear", "data-search-count", 'id="search-hits"'):
+                   "data-search-run", "data-search-clear", "data-search-count", 'id="search-hits"', 'id="search-glyphs"'):
         assert marker in html_text, marker
     assert "全体表示" in html_text and "ズーム感度" in html_text  # 操作・ズーム感度は残る
     assert '<input type="checkbox" data-layer' not in html_text  # 通常 DXF にレイヤー一覧は出さない
@@ -246,13 +246,43 @@ def test_popup_snapshot_contains_search_index_script_and_style(diff):
     assert snapshot.count("<script") == snapshot.count("</script>")  # 取り込んだ範囲で script が閉じている
 
 
+def _tagged_paths(html_text):
+    """{文字の番号: [path の d, ...]}（SVG の中で data-t が付いた path）。"""
+    found = {}
+    for m in re.finditer(r'<path d="([^"]*)" class="[^"]*" data-t="(\d+)"', html_text):
+        found.setdefault(int(m.group(2)), []).append(m.group(1))
+    return found
+
+
+@pytest.mark.parametrize("diff", [False, True], ids=["plain", "diff"])
+def test_every_indexed_text_has_its_glyph_paths_tagged_in_place(diff):
+    """検索で文字を赤くできる: 索引の文字ごとに、その文字を描いた SVG の path に data-t（索引の番号）が付き、
+    その path は索引の矩形の内側から始まる（別の文字の path に付いていない）。"""
+    if diff:
+        result = render_layers_svg(_to_bytes(_diff_doc()), collect_texts=True)
+        html_text = build_viewer_html(result, search_panel=True)
+    else:
+        result = render_drawing_svg(_to_bytes(_plain_doc()), collect_texts=True)
+        html_text = build_viewer_html(result, layer_panel=False, search_panel=True)
+    tagged = _tagged_paths(html_text)
+    assert set(tagged) == set(range(len(result.texts)))  # すべての文字に1つ以上
+    for k, ds in tagged.items():
+        x, y, w, h = result.texts[k]["b"]
+        for d in ds:
+            first = re.match(r"M\s*(-?\d+)[ ,]+(-?\d+)", d)
+            assert first, d[:40]
+            px, py = int(first.group(1)), int(first.group(2))
+            assert x - 1 <= px <= x + w + 1 and y - 1 <= py <= y + h + 1, (result.texts[k]["t"], d[:40])
+
+
 def test_default_html_has_no_search_traces():
     """既定（search_panel=False）の HTML に Search の要素・索引・スタイルは無い（collect_texts だけでも同じ）。"""
     data = _to_bytes(_plain_doc())
     plain = build_viewer_html(render_drawing_svg(data), layer_panel=False)
     with_texts = build_viewer_html(render_drawing_svg(data, collect_texts=True), layer_panel=False)
-    assert plain == with_texts
-    for trace in ("data-search", "search-hits", "text-index", "text-search:begin", "<h4>Search</h4>"):
+    # 索引を作ると、文字の path に data-t（文字の番号）が付く。それ以外は同じ
+    assert plain == re.sub(r' data-t="\d+"', "", with_texts)
+    for trace in ("data-search", "search-hits", "search-glyphs", "text-index", "text-search:begin", "<h4>Search</h4>"):
         assert trace not in plain, trace
     diff_html = build_viewer_html(render_layers_svg(_to_bytes(_diff_doc())))
     assert "data-search" not in diff_html and "text-index" not in diff_html
