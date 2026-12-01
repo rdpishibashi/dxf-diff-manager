@@ -90,50 +90,74 @@ def test_js_normalization_matches_python_normalization(node_result):
         assert js_norm == dxf_preview.normalize_search_text(text), text
 
 
-_HITBOX_RUNNER = r"""
+_RANGES_RUNNER = r"""
 const vm = require('vm');
 const fs = require('fs');
 const block = fs.readFileSync(process.argv[2], 'utf8');
 const cases = JSON.parse(fs.readFileSync(process.argv[3], 'utf8'));
-const c = {};
+const c = { String, Object };
 vm.createContext(c); vm.runInContext(block, c);
-console.log(JSON.stringify(cases.map((k) => c.hitBox(k.b, k.view))));
+console.log(JSON.stringify(cases.map((k) => {
+  const n = c.normalizeText(k.text), q = c.normalizeText(k.query);
+  const r = c.matchRanges(n, q, k.cs, k.exact);
+  if (r === null) return null;
+  const idx = c.glyphIndexes(n, k.g || null);
+  const sel = c.selectedGlyphs(idx, r);
+  return { ranges: r, glyphs: Object.keys(sel).map(Number).sort((a, b) => a - b), total: c.glyphTotal(idx) };
+})));
 """
 
-# (文字の矩形 [x, y, w, h], 表示幅)。全体表示（幅 1,000,000）の小さな文字／拡大して文字が画面に大きく映る場合
-HITBOX_CASES = [
-    ([401851, 251058, 3310, 4096], 1_000_000),   # 三角形の中の小さな文字（全体表示で幅3px・高さ4px程度）
-    ([633192, 444488, 2520, 3343], 1_000_000),
-    ([401851, 251058, 3310, 4096], 10_000),      # 100倍に拡大: 文字に合わせた余白（高さの0.3倍）に戻る
-    ([100, 200, 1000, 400], 20_000),
+# (文字, クエリ, 大文字小文字を区別, 完全一致, 対応表 g, 期待する範囲, 期待する glyph 番号)
+RANGE_CASES = [
+    ("MPD RACK1", "rack", False, False, None, [[4, 8]], [3, 4, 5, 6]),          # 空白は glyph を数えない
+    ("MPD RACK1", "rack", True, False, None, [], []),
+    ("ABAB", "ab", False, False, None, [[0, 2], [2, 4]], [0, 1, 2, 3]),         # 複数の出現
+    ("AAAA", "aa", False, False, None, [[0, 2], [1, 3], [2, 4]], [0, 1, 2, 3]),  # 重なる出現も含める
+    ("MPD RACK1", "mpd rack1", False, True, None, [[0, 9]], [0, 1, 2, 3, 4, 5, 6, 7]),
+    ("MPD RACK1", "mpd", False, True, None, [], []),
+    ("ＳＹＳＴＥＭ　Ｉ／Ｆ", "i/f", False, False, None, [[7, 10]], [6, 7, 8]),  # 全角は半角に正規化して照合
+    ("(株)ABC", "株", False, False, [0, 0, 0, 1, 2, 3], [[1, 2]], [0]),       # 1つの輪郭が複数の文字に対応
+    ("(株)ABC", "abc", False, False, [0, 0, 0, 1, 2, 3], [[3, 6]], [1, 2, 3]),
+    ("EE1234", "", False, False, None, [], []),
 ]
 
 
-def test_hit_box_is_never_a_dot_and_shrinks_to_the_text_when_zoomed_in(tmp_path):
-    """枠は、全体表示で数 px にしかならない文字でも表示幅の 1/60 以上の大きさで、拡大すれば文字の外側 0.3 倍の余白に戻る。
-
-    以前は余白が小さく、全体表示では小さな文字（三角形の中の改訂記号など）の枠が点に見えて検索が効いていないように見えた。
-    """
+def test_match_ranges_and_glyph_selection(tmp_path):
+    """検索した文字だけの範囲（部分一致は全ての出現）が、描かれた文字（輪郭）の番号に対応づけられる。"""
     if NODE is None:
         pytest.skip("node が見つからない（照合の JS は Node でしか検証できない）")
     js = dxf_preview._SEARCH_JS
     block = js[js.index(BEGIN): js.index(END) + len(END)]
     (tmp_path / "block.js").write_text(block, encoding="utf-8")
-    (tmp_path / "cases.json").write_text(
-        json.dumps([{"b": b, "view": v} for b, v in HITBOX_CASES]), encoding="utf-8")
-    (tmp_path / "run.js").write_text(_HITBOX_RUNNER, encoding="utf-8")
+    (tmp_path / "cases.json").write_text(json.dumps(
+        [{"text": t, "query": q, "cs": cs, "exact": ex, "g": g} for t, q, cs, ex, g, _r, _s in RANGE_CASES],
+        ensure_ascii=False), encoding="utf-8")
+    (tmp_path / "run.js").write_text(_RANGES_RUNNER, encoding="utf-8")
     proc = subprocess.run([NODE, str(tmp_path / "run.js"), str(tmp_path / "block.js"), str(tmp_path / "cases.json")],
                           capture_output=True, text=True, timeout=60)
     assert proc.returncode == 0, proc.stderr
-    boxes = json.loads(proc.stdout)
-    for (b, view), (x, y, w, h) in zip(HITBOX_CASES, boxes):
-        # 文字の中心に置かれ、文字を含む
-        assert x + w / 2 == pytest.approx(b[0] + b[2] / 2) and y + h / 2 == pytest.approx(b[1] + b[3] / 2)
-        assert x <= b[0] and y <= b[1] and x + w >= b[0] + b[2] and y + h >= b[1] + b[3]
-        # 点にならない（表示幅の 1/60 ＝ 幅 1000px の画面で約 17px 以上）か、文字の外側 0.3 倍の余白
-        assert (w >= view / 60 and h >= view / 60) or (w == pytest.approx(b[2] + 0.6 * b[3]) and h == pytest.approx(1.6 * b[3]))
-    assert boxes[0][2] >= 1_000_000 / 60                      # 全体表示の小さな文字
-    assert boxes[2][2] == pytest.approx(3310 + 0.6 * 4096)    # 拡大すると文字に合わせた余白に戻る
+    results = json.loads(proc.stdout)
+    for (text, query, *_rest, ranges, glyphs), got in zip(RANGE_CASES, results):
+        assert got["ranges"] == ranges, (text, query)
+        assert got["glyphs"] == glyphs, (text, query)
+
+
+def test_split_glyphs_splits_only_at_absolute_moves(tmp_path):
+    """描かれた path の d は、glyph の先頭だけが絶対座標の M（中の別の輪郭は相対の m）なので、M で glyph に分けられる。"""
+    if NODE is None:
+        pytest.skip("node が見つからない（照合の JS は Node でしか検証できない）")
+    js = dxf_preview._SEARCH_JS
+    block = js[js.index(BEGIN): js.index(END) + len(END)]
+    (tmp_path / "block.js").write_text(block, encoding="utf-8")
+    runner = (
+        "const vm=require('vm'),fs=require('fs');const c={String,Object};vm.createContext(c);"
+        "vm.runInContext(fs.readFileSync(process.argv[2],'utf8'),c);"
+        "console.log(JSON.stringify(c.splitGlyphs('M10,20 l1,1 l-1,0 Z m3,3 l1,1 Z M30,40 l1,1 Z')));")
+    (tmp_path / "run.js").write_text(runner, encoding="utf-8")
+    proc = subprocess.run([NODE, str(tmp_path / "run.js"), str(tmp_path / "block.js")],
+                          capture_output=True, text=True, timeout=60)
+    assert proc.returncode == 0, proc.stderr
+    assert json.loads(proc.stdout) == ["M10,20 l1,1 l-1,0 Z m3,3 l1,1 Z ", "M30,40 l1,1 Z"]
 
 
 def test_search_js_block_markers_are_unique_and_zoom_markers_untouched():

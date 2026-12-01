@@ -2,7 +2,7 @@
 このテストが守るもの: viewer（model/dxf_preview.py）の文字の Search の Python 側が、
 (1) 描かれる文字（TEXT・MTEXT・ブロック内・ATTRIB）だけを、SVG 座標の矩形つきで索引に集めること
     （非表示の文字は入らない。書式コードは除く。全角は半角に正規化して照合できる）、
-(2) `search_panel=True` の HTML に Search 欄・索引・枠のグループが入り、`</script>` を含む文字でも壊れないこと、
+(2) `search_panel=True` の HTML に Search 欄・索引・赤い文字のグループが入り、`</script>` を含む文字でも壊れないこと、
 (3) 既定（`collect_texts`・`search_panel` が False）の HTML には Search の痕跡が一切無いこと。
 
 背景: 文字は SVG の線（path）として描かれ、文字列として残らない。そこで描画と同じ経路（ezdxf の `Frontend`）で
@@ -190,7 +190,7 @@ def test_search_panel_html_has_search_ui_index_and_hit_group():
     data = _to_bytes(_plain_doc())
     html_text = build_viewer_html(render_drawing_svg(data, collect_texts=True), layer_panel=False, search_panel=True)
     for marker in ("<h4>Search</h4>", "data-search-q", "data-search-case", "data-search-exact",
-                   "data-search-run", "data-search-clear", "data-search-count", 'id="search-hits"', 'id="search-glyphs"'):
+                   "data-search-run", "data-search-clear", "data-search-count", 'id="search-glyphs"'):
         assert marker in html_text, marker
     assert "全体表示" in html_text and "ズーム感度" in html_text  # 操作・ズーム感度は残る
     assert '<input type="checkbox" data-layer' not in html_text  # 通常 DXF にレイヤー一覧は出さない
@@ -240,7 +240,7 @@ def test_popup_snapshot_contains_search_index_script_and_style(diff):
     viewer_script = f"<script>{dxf_preview._VIEWER_JS}</script>"
     assert html_text.count(viewer_script) == 1
     snapshot = html_text[: html_text.index(viewer_script) + len(viewer_script)]
-    for needed in ('id="text-index"', "// text-search:begin", "#search-hits rect", 'id="search-hits"',
+    for needed in ('id="text-index"', "// text-search:begin", "#search-glyphs path", 'id="search-glyphs"',
                    "data-search-run", "data-search-clear"):
         assert needed in snapshot, needed
     assert snapshot.count("<script") == snapshot.count("</script>")  # 取り込んだ範囲で script が閉じている
@@ -275,6 +275,40 @@ def test_every_indexed_text_has_its_glyph_paths_tagged_in_place(diff):
             assert x - 1 <= px <= x + w + 1 and y - 1 <= py <= y + h + 1, (result.texts[k]["t"], d[:40])
 
 
+@pytest.mark.parametrize("raw, expected", [
+    ("MPD RACK1", None),                    # 空白以外が順に輪郭に対応: 対応表は省略
+    ("  A   B ", None),                     # 前後・連続する空白は除かれる
+    ("ＳＹＳＴＥＭ　Ｉ／Ｆ", None),         # 全角は1文字ずつ半角になるだけ
+    ("㈱ABC", [0, 0, 0, 1, 2, 3]),          # ㈱ → (株): 3文字が1つの輪郭に対応
+])
+def test_glyph_map_follows_normalization(raw, expected):
+    from model.dxf_preview import _glyph_map
+    glyphs = len([c for c in raw if not c.isspace()])
+    assert _glyph_map(raw, normalize_search_text(raw), glyphs) == expected
+
+
+def test_glyph_map_gives_up_when_outline_count_does_not_match_or_surrogate():
+    """輪郭の数が空白以外の文字数と合わない（欠けた文字など）・サロゲートペアは、ラベル全体で示す（False）。"""
+    from model.dxf_preview import _glyph_map
+    assert _glyph_map("AB C", "AB C", 2) is False
+    assert _glyph_map("A\U00020BB7", normalize_search_text("A\U00020BB7"), 2) is False
+
+
+def test_real_texts_have_per_character_glyph_map_or_declare_whole_label():
+    """合成 DXF の文字（TEXT・MTEXT・ブロック・ATTRIB・日本語）は、すべて文字ごとの対応が取れる（w が付かない）。"""
+    doc = _plain_doc()
+    doc.modelspace().add_text("日本語ＡB", height=5, dxfattribs={"insert": (10, 30)})
+    doc.modelspace().add_mtext("AB CD\\PEF 12", dxfattribs={"insert": (100, 30), "char_height": 3})
+    result = render_drawing_svg(_to_bytes(doc), collect_texts=True)
+    assert result.texts and not [t for t in result.texts if t.get("w")]
+    # 輪郭の数は、空白以外の文字数と一致する（輪郭の数を直接数えて確かめる）
+    html_text = build_viewer_html(result, layer_panel=False, search_panel=True)
+    tagged = _tagged_paths(html_text)
+    for k, t in enumerate(result.texts):
+        glyphs = sum(len(re.findall(r"M(?=\s*-?\d)", d)) for d in tagged[k])
+        assert glyphs == len([c for c in t["t"] if not c.isspace()]), t["t"]
+
+
 def test_default_html_has_no_search_traces():
     """既定（search_panel=False）の HTML に Search の要素・索引・スタイルは無い（collect_texts だけでも同じ）。"""
     data = _to_bytes(_plain_doc())
@@ -282,7 +316,7 @@ def test_default_html_has_no_search_traces():
     with_texts = build_viewer_html(render_drawing_svg(data, collect_texts=True), layer_panel=False)
     # 索引を作ると、文字の path に data-t（文字の番号）が付く。それ以外は同じ
     assert plain == re.sub(r' data-t="\d+"', "", with_texts)
-    for trace in ("data-search", "search-hits", "search-glyphs", "text-index", "text-search:begin", "<h4>Search</h4>"):
+    for trace in ("data-search", "search-glyphs", "text-index", "text-search:begin", "<h4>Search</h4>"):
         assert trace not in plain, trace
     diff_html = build_viewer_html(render_layers_svg(_to_bytes(_diff_doc())))
     assert "data-search" not in diff_html and "text-index" not in diff_html
