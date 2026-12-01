@@ -6,7 +6,7 @@
 (3) 既定（`collect_texts`・`search_panel` が False）の HTML には Search の痕跡が一切無いこと。
 
 背景: 文字は SVG の線（path）として描かれ、文字列として残らない。そこで描画と同じ経路（ezdxf の `Frontend`）で
-文字を集め、ブラウザの JS が照合と枠の描画をする。照合の JS は tests/unit/test_text_search_js.py。
+文字を集め、ブラウザの JS が照合と赤い表示をする。照合の JS は tests/unit/test_text_search_js.py。
 合成 DXF（ezdxf.new()）だけで検証する。
 """
 
@@ -147,7 +147,7 @@ def _glyph_extents(inner_svg):
     ("幅の縮小", lambda m: m.add_text("NARROW", height=5, dxfattribs={"insert": (60, 30), "width": 0.6})),
 ])
 def test_rect_matches_drawn_glyph_outlines(label, make):
-    """枠は、実際に描かれた文字の輪郭に合う（輪郭が枠に収まり、枠が輪郭より極端に大きくない）。
+    """索引の矩形は、実際に描かれた文字の輪郭に合う（輪郭が矩形に収まり、矩形が輪郭より極端に大きくない）。
 
     以前は図形の外接矩形（ezdxf.bbox）を使い、MTEXT で幅が実際の0.6倍・高さが3倍になった
     （文字幅の見積りが描画と別のため）。描画中に渡された輪郭の範囲から求める。"""
