@@ -206,7 +206,7 @@ def test_output_keeps_spline_hatch_solid_without_placeholder(tmp_path):
     generate_all_added_dxf(src, out)
 
     msp = ezdxf.readfile(out).modelspace()
-    added = [e for e in msp if e.dxf.layer == 'NEW_ADDED']
+    added = [e for e in msp if e.dxf.layer == 'ADDED']
     types = [e.dxftype() for e in added]
     assert not [e.dxf.text for e in added if e.dxftype() == 'TEXT' and e.dxf.text.startswith('[')]
     assert types.count('SPLINE') == 1

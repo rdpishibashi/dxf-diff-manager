@@ -1,4 +1,5 @@
 import ezdxf
+from ezdxf.colors import BYLAYER
 import hashlib
 import json
 import math
@@ -1044,28 +1045,24 @@ class DiffAnalyzer:
 class LayerConfig:
     """レイヤー設定クラス
 
-    2026-09-18、オフセット補正機能の組み込みに伴い、3レイヤー構成から
-    DXF-visual-diffと同じ7レイヤー構成へ変更した。外部CADソフトでの閲覧を
-    前提に、「OLD_ALLを1枚ONにすれば流用元ファイルの全図形が、NEW_ALLを
-    1枚ONにすれば流用先ファイルの全図形が、それぞれ色の区別つきで再現できる」
-    ようにした。外部CADのレイヤーパネルは複数レイヤーの一括ON/OFFを前提に
-    できないため、詳細カテゴリ層とは別に「これ1枚をONにすればよい」層を
-    物理的に複製して持たせる。DXFの色はレイヤー属性ではなくエンティティ属性
-    として各図形に直接書き込まれるため（`create_entity_from_absolute()` が
-    `dxfattribs['color']` を設定）、OLD_ALL/NEW_ALLのように1レイヤーに複数
-    カテゴリが混在しても色による区別は失われない（DXF-visual-diffから移植）。
+    差分DXFは5レイヤー構成: ADDED / DELETED / UNCHANGED / UNCHANGED_OFFSET_OLD /
+    UNCHANGED_OFFSET_NEW。各図形はちょうど1つのレイヤーに入り、複製は持たない。
+    外部CADソフトでは、レイヤーを組み合わせて旧図・新図を見る
+    （旧図 = DELETED + UNCHANGED + UNCHANGED_OFFSET_OLD、
+    新図 = ADDED + UNCHANGED + UNCHANGED_OFFSET_NEW、差分のみ = ADDED + DELETED）。
+    色はレイヤーに持たせ、図形は BYLAYER（`OutputGenerator` 参照）。
     """
 
     def __init__(self, deleted_color: int = 6, added_color: int = 4, unchanged_color: int = 7,
                  unchanged_offset_old_color: int = 8, unchanged_offset_new_color: int = 9):
         self.layer_settings = {
-            'OLD_DELETED': {
-                'name': 'OLD_DELETED',
+            'DELETED': {
+                'name': 'DELETED',
                 'color': deleted_color,  # デフォルト: マゼンタ
                 'description': 'Entities present in file OLD but not in file NEW (file OLD coordinates)'
             },
-            'NEW_ADDED': {
-                'name': 'NEW_ADDED',
+            'ADDED': {
+                'name': 'ADDED',
                 'color': added_color,  # デフォルト: シアン
                 'description': 'Entities present in file NEW but not in file OLD (file NEW coordinates)'
             },
@@ -1074,26 +1071,16 @@ class LayerConfig:
                 'color': unchanged_color,  # デフォルト: 白/黒
                 'description': 'Entities present in both files (single copy; content is identical regardless of source file)'
             },
-            'OLD_UNCHANGED_OFFSET': {
-                'name': 'OLD_UNCHANGED_OFFSET',
+            'UNCHANGED_OFFSET_OLD': {
+                'name': 'UNCHANGED_OFFSET_OLD',
                 'color': unchanged_offset_old_color,  # デフォルト: 濃灰
                 'description': 'Entities matched after offset compensation (drawn at file OLD coordinates)'
             },
-            'NEW_UNCHANGED_OFFSET': {
-                'name': 'NEW_UNCHANGED_OFFSET',
+            'UNCHANGED_OFFSET_NEW': {
+                'name': 'UNCHANGED_OFFSET_NEW',
                 'color': unchanged_offset_new_color,  # デフォルト: 明灰
                 'description': 'Entities matched after offset compensation (drawn at file NEW coordinates)'
             },
-            'OLD_ALL': {
-                'name': 'OLD_ALL',
-                'color': unchanged_color,  # レイヤー自体の色は使われない（各エンティティが自分の色を持つ）
-                'description': 'Composite layer reproducing file OLD in full (OLD_DELETED + UNCHANGED + OLD_UNCHANGED_OFFSET, duplicated)'
-            },
-            'NEW_ALL': {
-                'name': 'NEW_ALL',
-                'color': unchanged_color,  # レイヤー自体の色は使われない（各エンティティが自分の色を持つ）
-                'description': 'Composite layer reproducing file NEW in full (NEW_ADDED + UNCHANGED + NEW_UNCHANGED_OFFSET, duplicated)'
-            }
         }
 
     def get_layer_name(self, diff_type: str) -> str:
@@ -1120,6 +1107,9 @@ class OutputGenerator:
         # 出力ドキュメントのLTYPEテーブルに追加済みの線種名（再追加を避けるためのキャッシュ）
         self._registered_linetypes: Set[str] = set()
 
+    # 色番号より優先される色の属性。出力図形に写すと BYLAYER にならないので写さない
+    _COLOR_OVERRIDE_ATTRIBUTES = frozenset({'true_color', 'color_name'})
+
     def _ensure_linetype_defined(self, target_space, linetype_name: Optional[str],
                                   source_patterns: Optional[Dict[str, Tuple[List[float], str]]]):
         """エンティティが参照する線種が出力ドキュメントのLTYPEテーブルに無い場合、
@@ -1141,27 +1131,31 @@ class OutputGenerator:
             logger.warning(f"Failed to register linetype '{linetype_name}': {e}")
 
     @staticmethod
-    def _basic_dxfattribs(attrs: Dict, layer_name: str, layer_color: int) -> Dict:
-        """画層・色・線の太さ・線種だけの dxfattribs（展開時に詰めた非DXF属性を渡さない）。"""
-        dxfattribs = {'layer': layer_name, 'color': layer_color}
+    def _basic_dxfattribs(attrs: Dict, layer_name: str) -> Dict:
+        """画層・色（BYLAYER）・線の太さ・線種だけの dxfattribs（展開時に詰めた非DXF属性を渡さない）。"""
+        dxfattribs = {'layer': layer_name, 'color': BYLAYER}
         for key in ('lineweight', 'linetype'):
             if attrs.get(key) is not None:
                 dxfattribs[key] = attrs[key]
         return dxfattribs
 
-    def create_entity_from_absolute(self, absolute_entity: Dict, target_space, layer_name: str, layer_color: int,
+    def create_entity_from_absolute(self, absolute_entity: Dict, target_space, layer_name: str,
                                      source_linetypes: Optional[Dict[str, Tuple[List[float], str]]] = None) -> bool:
-        """絶対座標エンティティから実際のDXFエンティティを作成（レイヤー指定）"""
+        """絶対座標エンティティから実際のDXFエンティティを作成（レイヤー指定）
+
+        色は常に BYLAYER（レイヤーの色に従う）。元図形の色番号・`true_color`・`color_name`
+        は写さない（RGB や色名が残ると色番号より優先され、BYLAYER にならないため）。"""
         try:
             entity_type = absolute_entity['dxftype']
             attrs = absolute_entity['attributes']
 
             dxfattribs = {k: v for k, v in attrs.items()
-                         if k not in self.excluded_attributes and v is not None}
+                         if k not in self.excluded_attributes and k not in self._COLOR_OVERRIDE_ATTRIBUTES
+                         and v is not None}
 
-            # レイヤーと色を設定
+            # レイヤーと色（BYLAYER）を設定
             dxfattribs['layer'] = layer_name
-            dxfattribs['color'] = layer_color
+            dxfattribs['color'] = BYLAYER
             self._ensure_linetype_defined(target_space, dxfattribs.get('linetype'), source_linetypes)
 
             if entity_type == 'LINE':
@@ -1250,7 +1244,7 @@ class OutputGenerator:
                         'insert': insert_pos,
                         'height': text_height,
                         'rotation': dxfattribs.get('rotation', 0.0),
-                        'color': layer_color,
+                        'color': BYLAYER,
                         'style': dxfattribs.get('style', 'Standard')
                     }
                 )
@@ -1263,7 +1257,7 @@ class OutputGenerator:
                 vertices = attrs.get('vertices', [])
                 vertex_points = [(v[0], v[1]) for v in vertices if len(v) >= 2]
                 if len(vertex_points) >= 2:
-                    leader_attrs = {'layer': layer_name, 'color': layer_color}
+                    leader_attrs = {'layer': layer_name, 'color': BYLAYER}
                     if 'lineweight' in attrs and attrs['lineweight'] is not None:
                         leader_attrs['lineweight'] = attrs['lineweight']
                     # dimstyle='Standard' は ezdxf.new(setup=True) で常に用意される
@@ -1279,7 +1273,7 @@ class OutputGenerator:
                     if vertex_points:
                         new_entity = target_space.add_lwpolyline(points=vertex_points)
                         new_entity.dxf.layer = layer_name
-                        new_entity.dxf.color = layer_color
+                        new_entity.dxf.color = BYLAYER
                         if 'lineweight' in attrs and attrs['lineweight'] is not None:
                             try:
                                 new_entity.dxf.lineweight = attrs['lineweight']
@@ -1295,7 +1289,7 @@ class OutputGenerator:
                 if len(corners) < 3:
                     return False
                 add = target_space.add_solid if entity_type == 'SOLID' else target_space.add_trace
-                new_entity = add([c[:2] for c in corners[:3]], dxfattribs=self._basic_dxfattribs(attrs, layer_name, layer_color))
+                new_entity = add([c[:2] for c in corners[:3]], dxfattribs=self._basic_dxfattribs(attrs, layer_name))
                 # DXF の頂点順（ジグザグ順）をそのまま写す
                 for i, corner in enumerate(corners[:4]):
                     new_entity.dxf.set(f'vtx{i}', corner)
@@ -1305,7 +1299,7 @@ class OutputGenerator:
                 fit_points = attrs.get('fit_points') or []
                 if not control_points and not fit_points:
                     return False
-                new_entity = target_space.add_spline(dxfattribs=self._basic_dxfattribs(attrs, layer_name, layer_color))
+                new_entity = target_space.add_spline(dxfattribs=self._basic_dxfattribs(attrs, layer_name))
                 new_entity.dxf.degree = int(attrs.get('degree', 3))
                 if control_points:
                     new_entity.control_points = control_points
@@ -1321,18 +1315,18 @@ class OutputGenerator:
                 paths = attrs.get(HATCH_PATHS_ATTRIBUTE) or []
                 if not paths:
                     return False
-                new_entity = target_space.add_hatch(color=layer_color,
-                                                    dxfattribs=self._basic_dxfattribs(attrs, layer_name, layer_color))
+                new_entity = target_space.add_hatch(color=BYLAYER,
+                                                    dxfattribs=self._basic_dxfattribs(attrs, layer_name))
                 pattern_name = attrs.get('pattern_name') or 'SOLID'
                 if attrs.get('solid_fill') or pattern_name.upper() == 'SOLID':
-                    new_entity.set_solid_fill(color=layer_color)
+                    new_entity.set_solid_fill(color=BYLAYER)
                 else:
                     try:
-                        new_entity.set_pattern_fill(pattern_name, color=layer_color,
+                        new_entity.set_pattern_fill(pattern_name, color=BYLAYER,
                                                     angle=float(attrs.get('pattern_angle', 0.0)),
                                                     scale=float(attrs.get('pattern_scale', 1.0)))
                     except Exception:
-                        new_entity.set_pattern_fill('ANSI31', color=layer_color,
+                        new_entity.set_pattern_fill('ANSI31', color=BYLAYER,
                                                     angle=float(attrs.get('pattern_angle', 0.0)),
                                                     scale=float(attrs.get('pattern_scale', 1.0)))
                 for points in paths:
@@ -1347,7 +1341,7 @@ class OutputGenerator:
                         'layer': layer_name, 
                         'insert': insert_pos,
                         'height': 2.5,
-                        'color': layer_color
+                        'color': BYLAYER
                     }
                 )
             
@@ -1394,11 +1388,15 @@ class OutputGenerator:
                         linetype_patterns_new: Optional[Dict[str, Tuple[List[float], str]]] = None,
                         unchanged_offset_old_hashes: Optional[Set[str]] = None,
                         unchanged_offset_new_hashes: Optional[Set[str]] = None):
-        """差分DXFファイルを作成（7レイヤー構成、2026-09-18。DXF-visual-diffから移植）
+        """差分DXFファイルを作成（5レイヤー構成: ADDED / DELETED / UNCHANGED /
+        UNCHANGED_OFFSET_OLD / UNCHANGED_OFFSET_NEW）
 
-        OLD_ALL を1枚ONにするとファイルOLDの全図形が色の区別つきで再現され、
-        NEW_ALL を1枚ONにするとファイルNEWの全図形が再現される（外部CADソフトで
-        レイヤーを複数選択せずに済むよう、詳細カテゴリ層とは別に持つ物理複製）。
+        各図形はちょうど1つのレイヤーに入る（複製しない）。外部CADソフトでは
+        レイヤーを組み合わせて見る: 旧図 = DELETED + UNCHANGED + UNCHANGED_OFFSET_OLD、
+        新図 = ADDED + UNCHANGED + UNCHANGED_OFFSET_NEW、差分のみ = ADDED + DELETED。
+        図形の色は BYLAYER で、色はレイヤー側に持たせる（CADでレイヤーの色を
+        変えれば表示の色を変えられる）。
+        開いた直後は UNCHANGED_OFFSET_OLD だけ非表示（新図面＋削除部分が見える）。
         UNCHANGED は entities_old の実体から1回だけ描画する（OLD/NEWどちらの
         由来かは座標が同一のため区別する意味がなく、1レイヤーに統合している）。
 
@@ -1424,95 +1422,58 @@ class OutputGenerator:
 
             # レイヤーを作成
             layers = new_doc.layers
-            diff_types = ['OLD_DELETED', 'NEW_ADDED', 'UNCHANGED', 'OLD_ALL', 'NEW_ALL']
+            diff_types = ['DELETED', 'ADDED', 'UNCHANGED']
             # UNCHANGED_OFFSET系はオフセット補正で使われた場合のみレイヤーを作る
             # （オフセット未使用時に空レイヤーを増やさないため。OLD側・NEW側は常に対で
             # 作る/作らないを揃える）
             if unchanged_offset_old_hashes or unchanged_offset_new_hashes:
-                diff_types.append('OLD_UNCHANGED_OFFSET')
-                diff_types.append('NEW_UNCHANGED_OFFSET')
+                diff_types.append('UNCHANGED_OFFSET_OLD')
+                diff_types.append('UNCHANGED_OFFSET_NEW')
             for diff_type in diff_types:
                 layer_name = self.layer_config.get_layer_name(diff_type)
-                layer_color = self.layer_config.get_layer_color(diff_type)
                 layer = layers.new(layer_name)
-                layer.color = layer_color
-                # OLD_ALL/NEW_ALL以外は既定で非表示にする（外部CADで開いた直後は
-                # 合成レイヤーだけが見え、詳細カテゴリ層はユーザーが必要に応じて
-                # 手動でONにする運用。エンティティ自身の色は変えないため、ONに
-                # すればいつでも元の色分け表示に戻る）
-                if diff_type not in ('OLD_ALL', 'NEW_ALL'):
+                layer.color = self.layer_config.get_layer_color(diff_type)
+                # 開いた直後に旧位置のオフセット一致図形を隠す（新位置と二重に見えるのを
+                # 避ける）。ONにすればいつでもレイヤーの色で表示される
+                if diff_type == 'UNCHANGED_OFFSET_OLD':
                     layer.off()
 
-            old_all_layer = self.layer_config.get_layer_name('OLD_ALL')
-            new_all_layer = self.layer_config.get_layer_name('NEW_ALL')
-
-            def _write(hashes, entities_source, layer_name, layer_color,
-                       source_linetypes=None, composite_layer=None):
-                """指定ハッシュ集合のエンティティを layer_name に描画する。
-                composite_layer 指定時は同じ色のまま OLD_ALL/NEW_ALL にも複製する
-                （物理複製。図形自身が色を持つため合成層内でもカテゴリ別の
-                色分けは保たれる）。"""
+            def _write(hashes, entities_source, layer_name, source_linetypes=None):
+                """指定ハッシュ集合のエンティティを layer_name に描画する（色は BYLAYER）。"""
                 for entity_hash in hashes:
                     if entity_hash in entities_source:
                         for location, virtual_entity in entities_source[entity_hash]:
-                            absolute_entity = virtual_entity['absolute_entity']
-                            self.create_entity_from_absolute(absolute_entity, msp, layer_name, layer_color,
+                            self.create_entity_from_absolute(virtual_entity['absolute_entity'], msp, layer_name,
                                                               source_linetypes=source_linetypes)
-                            if composite_layer:
-                                self.create_entity_from_absolute(absolute_entity, msp, composite_layer, layer_color,
-                                                                  source_linetypes=source_linetypes)
                             break  # 最初のインスタンスのみ
 
-            # OLD_DELETED エンティティを追加（OLD_ALLにも複製）
+            # DELETED（file OLD の座標）
             _write(deleted_hashes, entities_old,
-                   self.layer_config.get_layer_name('OLD_DELETED'),
-                   self.layer_config.get_layer_color('OLD_DELETED'),
-                   source_linetypes=linetype_patterns_old,
-                   composite_layer=old_all_layer)
+                   self.layer_config.get_layer_name('DELETED'),
+                   source_linetypes=linetype_patterns_old)
 
-            # NEW_ADDED エンティティを追加（NEW_ALLにも複製）
+            # ADDED（file NEW の座標）
             _write(added_hashes, entities_new,
-                   self.layer_config.get_layer_name('NEW_ADDED'),
-                   self.layer_config.get_layer_color('NEW_ADDED'),
-                   source_linetypes=linetype_patterns_new,
-                   composite_layer=new_all_layer)
+                   self.layer_config.get_layer_name('ADDED'),
+                   source_linetypes=linetype_patterns_new)
 
-            # UNCHANGED エンティティを追加（entities_old の実体から1回だけ描画。
-            # OLD/NEW両方の座標が一致するため由来を分ける意味がなく、1レイヤーに
-            # 統合している。OLD_ALL・NEW_ALL の両方に複製することで、どちらの
-            # 合成層にも過不足なく含まれる）
-            layer_name = self.layer_config.get_layer_name('UNCHANGED')
-            layer_color = self.layer_config.get_layer_color('UNCHANGED')
+            # UNCHANGED（entities_old の実体から1回だけ描画。OLD/NEW両方の座標が
+            # 一致するため由来を分ける意味がなく、1レイヤーに統合している）
+            _write(common_hashes, entities_old,
+                   self.layer_config.get_layer_name('UNCHANGED'),
+                   source_linetypes=linetype_patterns_old)
 
-            for entity_hash in common_hashes:
-                if entity_hash in entities_old:
-                    for location, virtual_entity in entities_old[entity_hash]:
-                        absolute_entity = virtual_entity['absolute_entity']
-                        self.create_entity_from_absolute(absolute_entity, msp, layer_name, layer_color,
-                                                          source_linetypes=linetype_patterns_old)
-                        self.create_entity_from_absolute(absolute_entity, msp, old_all_layer, layer_color,
-                                                          source_linetypes=linetype_patterns_old)
-                        self.create_entity_from_absolute(absolute_entity, msp, new_all_layer, layer_color,
-                                                          source_linetypes=linetype_patterns_old)
-                        break  # 最初のインスタンスのみ
-
-            # OLD_UNCHANGED_OFFSET エンティティを追加（OLD_ALLにも複製）
-            # （オフセット補正で初めて一致した要素。file OLD の座標で描画する）
+            # UNCHANGED_OFFSET_OLD（オフセット補正で初めて一致した要素。file OLD の座標で描画する）
             if unchanged_offset_old_hashes:
                 _write(unchanged_offset_old_hashes, entities_old,
-                       self.layer_config.get_layer_name('OLD_UNCHANGED_OFFSET'),
-                       self.layer_config.get_layer_color('OLD_UNCHANGED_OFFSET'),
-                       source_linetypes=linetype_patterns_old,
-                       composite_layer=old_all_layer)
+                       self.layer_config.get_layer_name('UNCHANGED_OFFSET_OLD'),
+                       source_linetypes=linetype_patterns_old)
 
-            # NEW_UNCHANGED_OFFSET エンティティを追加（NEW_ALLにも複製）
-            # （オフセット補正で初めて一致した要素。file NEW の座標で描画する）
+            # UNCHANGED_OFFSET_NEW（オフセット補正で初めて一致した要素。file NEW の座標で描画する）
             if unchanged_offset_new_hashes:
                 _write(unchanged_offset_new_hashes, entities_new,
-                       self.layer_config.get_layer_name('NEW_UNCHANGED_OFFSET'),
-                       self.layer_config.get_layer_color('NEW_UNCHANGED_OFFSET'),
-                       source_linetypes=linetype_patterns_new,
-                       composite_layer=new_all_layer)
+                       self.layer_config.get_layer_name('UNCHANGED_OFFSET_NEW'),
+                       source_linetypes=linetype_patterns_new)
 
             # DXFファイルを保存（UTF-8エンコーディングで日本語テキストを保持）
             new_doc.saveas(output_file)
@@ -1571,23 +1532,22 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
     """
     DXFファイル比較メイン処理（Streamlit用インターフェース）
 
-    file_old のみに存在するエンティティを OLD_DELETED、file_new のみに存在する
-    エンティティを NEW_ADDED として出力する（標準的な diff の慣習: file_old=旧基準、
+    file_old のみに存在するエンティティを DELETED、file_new のみに存在する
+    エンティティを ADDED として出力する（標準的な diff の慣習: file_old=旧基準、
     file_new=新比較対象）。呼び出し元は必ず「旧図面（流用元）ファイルを file_old、
     新図面（流用先）ファイルを file_new」の順で渡すこと。逆にすると
-    NEW_ADDED/OLD_DELETED レイヤーの内容が入れ替わる（2026-07 に実際に発生した不具合。
+    ADDED/DELETED レイヤーの内容が入れ替わる（2026-07 に実際に発生した不具合。
     model/diff_export.py の呼び出し箇所と tests/unit/test_compare_dxf.py 参照）。
 
-    2026-09-18、オフセット補正機能（DXF-visual-diffから移植）を組み込み、
-    出力を7レイヤー構成に変更した。OLD_ALL レイヤーを1枚ONにするとファイルOLDの
-    全図形が色の区別つきで再現され、NEW_ALL を1枚ONにするとファイルNEWの全図形が
-    再現される（外部CADソフトでレイヤーを複数選択する手間を無くすための物理複製）。
+    出力は5レイヤー構成（ADDED/DELETED/UNCHANGED/UNCHANGED_OFFSET_OLD/
+    UNCHANGED_OFFSET_NEW。詳細は create_diff_dxf()）。各図形は1つのレイヤーにだけ入り、
+    色は BYLAYER（レイヤーの色）。外部CADソフトではレイヤーを組み合わせて旧図・新図を見る。
 
     オフセット補正は和集合型: 補正なしで一致した要素は従来どおり UNCHANGED の
     まま残り、補正して初めて一致した要素だけが
-    OLD_UNCHANGED_OFFSET（file OLD座標）・NEW_UNCHANGED_OFFSET（file NEW座標）に
+    UNCHANGED_OFFSET_OLD（file OLD座標）・UNCHANGED_OFFSET_NEW（file NEW座標）に
     追加される。ファイルNEWは常に生の座標で展開されるため（global_offsetは
-    常にNone）、OLD_DELETED/NEW_ADDED の座標にオフセットは適用されない。
+    常にNone）、DELETED/ADDED の座標にオフセットは適用されない。
 
     オフセット値は2通りの与え方があり、両方指定した場合は両方が適用される
     （和集合）:
@@ -1597,16 +1557,16 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
 
     Args:
         file_old: 基準DXFファイルパス（旧図面・流用元。file_old のみに存在する
-            エンティティが OLD_DELETED になる）
+            エンティティが DELETED になる）
         file_new: 比較対象DXFファイルパス（新図面・流用先。file_new のみに存在する
-            エンティティが NEW_ADDED になる）
+            エンティティが ADDED になる）
         output_file: 出力DXFファイルパス
         tolerance: 座標許容誤差
-        deleted_color: OLD_DELETEDエンティティの色（デフォルト: 6=マゼンタ）
-        added_color: NEW_ADDEDエンティティの色（デフォルト: 4=シアン）
-        unchanged_color: UNCHANGEDエンティティの色（デフォルト: 7=白/黒）
-        unchanged_offset_old_color: OLD_UNCHANGED_OFFSETエンティティの色（デフォルト: 8=濃灰）
-        unchanged_offset_new_color: NEW_UNCHANGED_OFFSETエンティティの色（デフォルト: 9=明灰）
+        deleted_color: DELETEDレイヤーの色（デフォルト: 6=マゼンタ）
+        added_color: ADDEDレイヤーの色（デフォルト: 4=シアン）
+        unchanged_color: UNCHANGEDレイヤーの色（デフォルト: 7=白/黒）
+        unchanged_offset_old_color: UNCHANGED_OFFSET_OLDレイヤーの色（デフォルト: 8=濃灰）
+        unchanged_offset_new_color: UNCHANGED_OFFSET_NEWレイヤーの色（デフォルト: 9=明灰）
         offset_new: ファイルNEWとの一致判定に使うオフセット (dx, dy) のタプル (オプション)。
             座標のtolerance格子（既定0.05）の倍数でない場合、丸め先が1格子ずれて
             一致し損ねる要素が出ることがある。
@@ -1626,20 +1586,20 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
     Returns:
         Tuple[bool, Optional[Dict[str, Any]]]: (成功フラグ, エンティティ数情報)
             エンティティ数情報は以下のキーを含む辞書:
-                - deleted_entities: OLD_DELETEDエンティティ数
-                - added_entities: NEW_ADDEDエンティティ数
+                - deleted_entities: DELETEDエンティティ数
+                - added_entities: ADDEDエンティティ数
                 - unchanged_entities: 変更なしエンティティ数（オフセット無しで一致。
                   UNCHANGEDレイヤーの件数）
-                - unchanged_offset_entities: NEW_UNCHANGED_OFFSETエンティティ数
+                - unchanged_offset_entities: UNCHANGED_OFFSET_NEWエンティティ数
                   （offset_new・offset_detection 両方の一致分を合算。旧仕様との
                   互換のためキー名は変更していない）
-                - unchanged_offset_old_entities: OLD_UNCHANGED_OFFSETエンティティ数
+                - unchanged_offset_old_entities: UNCHANGED_OFFSET_OLDエンティティ数
                   （NEW側と件数が異なりうる——複数のNEW図形が1つのOLD図形に対応する
                   ことがあるため。バグではない）
                 - diff_entities: 差分エンティティ数（削除+追加）
                 - total_entities: 総エンティティ数（unchanged_offset_entities を含む。
-                  ≒ NEW_ALLレイヤーの件数）
-                - total_old_entities: OLD_ALLレイヤーの件数に一致する合計。
+                  = 新図（ADDED + UNCHANGED + UNCHANGED_OFFSET_NEW）の件数）
+                - total_old_entities: 旧図（DELETED + UNCHANGED + UNCHANGED_OFFSET_OLD）の件数に一致する合計。
                   = deleted_entities + unchanged_entities + unchanged_offset_old_entities。
                   ファイルOLDの全図形数に一致する
                 - detected_offsets: 自動検出で採用されたオフセットのリスト
@@ -1746,19 +1706,19 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
         deleted_hashes = hashes_old - common_hashes - matched_old_hashes_by_offset
         added_hashes = hashes_new - common_hashes - offset_matched_new_hashes
 
-        # ⚠️ OLD_UNCHANGED_OFFSET に渡す前に common_hashes を除外する。
+        # ⚠️ UNCHANGED_OFFSET_OLD に渡す前に common_hashes を除外する。
         # matched_old_hashes_by_offset は common_hashes と重なりうる——NEW側は
         # unmatched_new 由来のため構造上重ならないのに対し、OLD側は「未一致NEW要素を
         # 平行移動した先」が common なOLD要素の位置と偶然一致することがある。
-        # 除外しないと UNCHANGED と OLD_UNCHANGED_OFFSET に同じ図形が二重に描かれる。
+        # 除外しないと UNCHANGED と UNCHANGED_OFFSET_OLD に同じ図形が二重に描かれる。
         unchanged_offset_old_hashes = matched_old_hashes_by_offset - common_hashes
 
         # エンティティ数を計算
         deleted_count = len(deleted_hashes)
         added_count = len(added_hashes)
         unchanged_count = len(common_hashes)
-        unchanged_offset_count = len(offset_matched_new_hashes)  # NEW_UNCHANGED_OFFSET件数
-        unchanged_offset_old_count = len(unchanged_offset_old_hashes)  # OLD_UNCHANGED_OFFSET件数
+        unchanged_offset_count = len(offset_matched_new_hashes)  # UNCHANGED_OFFSET_NEW件数
+        unchanged_offset_old_count = len(unchanged_offset_old_hashes)  # UNCHANGED_OFFSET_OLD件数
         diff_count = deleted_count + added_count
         total_count = deleted_count + added_count + unchanged_count + unchanged_offset_count
         total_old_count = deleted_count + unchanged_count + unchanged_offset_old_count
@@ -1857,15 +1817,15 @@ def generate_all_added_dxf(file_path: str, output_file: str, tolerance: float = 
                            unchanged_offset_new_color: int = 9,
                            ignore_color_only_changes: bool = False) -> Tuple[bool, Optional[int]]:
     """
-    単一のDXFファイル（比較対象なし）から、全エンティティを NEW_ADDED として
+    単一のDXFファイル（比較対象なし）から、全エンティティを ADDED として
     出力する差分DXFファイルを作成する。
 
     完全新規図面（流用元の参照を持たない図面）を差分DXFと同じ見た目
-    （7レイヤー構成のうち常設5レイヤー: OLD_DELETED/NEW_ADDED/UNCHANGED/
-    OLD_ALL/NEW_ALL）で出力するために使う。比較対象が無いためオフセット補正の
-    余地はなく、UNCHANGED_OFFSET系の2レイヤーは作られない（create_diff_dxf()の
-    既定どおり）。OLD_DELETED・UNCHANGED レイヤーは定義のみ行い中身は空になる。
-    全エンティティは NEW_ADDED に入り、NEW_ALL にも複製される（OLD_ALL は空）。
+    （常設3レイヤー: DELETED/ADDED/UNCHANGED）で出力するために使う。
+    比較対象が無いためオフセット補正の余地はなく、UNCHANGED_OFFSET系の
+    2レイヤーは作られない（create_diff_dxf()の既定どおり）。
+    DELETED・UNCHANGED レイヤーは定義のみ行い中身は空になる。
+    全エンティティは ADDED に入る。
     エンティティ数の算出は count_entities_in_dxf_file() と同じ抽出経路・
     シグネチャ単位の重複排除を使うため、台帳の Added/Total Entities と
     同じ値になる（値の整合性は count_entities_in_dxf_file() 参照）。

@@ -62,8 +62,17 @@ SIDE_PATTERN = re.compile(r'^[A-Z0-9]{3}$')                # 例: XXX（英大�
 PAIRING_TYPE_LETTERS = {'all_in_one': 'A', 'auto': 'B', 'pair_list': 'C'}
 
 
-def compute_default_zip_basename(master_file_name, step1_mode):
+ZIP_TIMESTAMP_FORMAT = "%Y%m%d_%H%M"  # 例: 20261201_1530
+
+
+def compute_default_zip_basename(master_file_name, step1_mode, generated_at=None):
     """ZIPダウンロードファイル名（拡張子なし）のデフォルト値を組み立てる。
+
+    generated_at（差分処理の完了時刻の datetime）を渡すと、末尾に "_YYYYMMDD_HHMM" を付ける
+    （例: "dxf_diff_results_TypeC_ME24-1001-0_ZC00_405_20261201_1530"。台帳から逆算できない
+    場合も "dxf_diff_results_20261201_1530"）。画面は操作のたびに再実行されるので、
+    現在時刻をここで取らず、呼び出し側が差分処理の完了時に1回だけ決めた時刻を渡す
+    （毎回変わる名前だと、確定したファイル名とずれる）。None なら付けない。
 
     指番/モジュール/サイドが master_file_name から逆算できる場合は
     "dxf_diff_results_Type{A/B/C}_{指番}_{モジュール}_{サイド}"
@@ -83,8 +92,12 @@ def compute_default_zip_basename(master_file_name, step1_mode):
     letter = PAIRING_TYPE_LETTERS.get(step1_mode, 'A')
     shiban, module, side = parse_master_filename(master_file_name)
     if shiban is None:
-        return "dxf_diff_results"
-    return f"dxf_diff_results_Type{letter}_{shiban}_{module}_{side}"
+        basename = "dxf_diff_results"
+    else:
+        basename = f"dxf_diff_results_Type{letter}_{shiban}_{module}_{side}"
+    if generated_at is not None:
+        basename += f"_{generated_at.strftime(ZIP_TIMESTAMP_FORMAT)}"
+    return basename
 
 
 # st.spinner は開始から 0.5 秒経ってから表示される（streamlit/elements/spinner.py の
@@ -1587,8 +1600,8 @@ def render_step3_diff(complete_pairs):
             "ONにすると、変更がなく平行移動した一定の回路ブロックを「変化なし」と"
             "判断します。回路ブロックがまるごと別の位置に移動した場合、座標単位の"
             "比較では「削除＋追加」として検出されますが、この機能を有効にすると"
-            "自動検出したオフセット（移動量）で一致する図形を OLD_UNCHANGED_OFFSET/"
-            "NEW_UNCHANGED_OFFSET レイヤーに分類し、図面管理台帳の Unchanged Offset "
+            "自動検出したオフセット（移動量）で一致する図形を UNCHANGED_OFFSET_OLD/"
+            "UNCHANGED_OFFSET_NEW レイヤーに分類し、図面管理台帳の Unchanged Offset "
             "Entities 列にも記録します（diff_labels.xlsx のラベル比較には影響しません）。"
             "差分検出処理時間が長くなります。"
         ),
@@ -1655,6 +1668,9 @@ def render_step3_diff(complete_pairs):
                     # 二重に保持しない。プレビュー表示時に zip から読み出す
                     # （has_diff_labels フラグのみ保持し、実体のbytesはここでは持たない）。
                     st.session_state.zip_data = zip_data
+                    # ZIPファイル名の既定値に付ける時刻。処理完了時に1回だけ決めて固定する
+                    # （画面の再実行のたびに現在時刻を取ると、名前が変わり続けてしまう）
+                    st.session_state.zip_generated_at = datetime.now()
                     st.session_state.results = results
                     st.session_state.has_diff_labels = bool(diff_labels_excel)
                     st.session_state.designator_master_status = master_index_status
@@ -1915,7 +1931,8 @@ def render_step3_diff(complete_pairs):
             # zip_basename_confirmed は「未確定」を表す番人として None を使う
             # （確定後は文字列になる）。
             default_zip_basename = compute_default_zip_basename(
-                st.session_state.master_file_name, st.session_state.step1_mode
+                st.session_state.master_file_name, st.session_state.step1_mode,
+                st.session_state.get('zip_generated_at'),
             )
             not_yet_initialized = 'zip_basename_input' not in st.session_state
             not_user_edited = st.session_state.get('zip_basename_input') == st.session_state.get('zip_basename_last_default')
@@ -2012,15 +2029,16 @@ def render_step3_diff(complete_pairs):
             )
             st.info(f"""
                 **生成されたファイルについて：**
-                開いた直後は「NEW_ALL」「OLD_ALL」の2枚だけが表示され、その他のレイヤー
-                （NEW_ADDED/OLD_DELETED/UNCHANGED/OLD_UNCHANGED_OFFSET/
-                NEW_UNCHANGED_OFFSET）は既定で非表示です。必要に応じて手動でON/OFFを切り替えてください。
-                - NEW_ADDED: 流用先図面にのみ存在する要素（追加された図形, 完全新規図面は全要素）
-                - OLD_DELETED: 流用元図面にのみ存在する要素（削除された図形）
+                開いた直後は UNCHANGED_OFFSET_OLD 以外のレイヤーが表示されています。
+                レイヤーのON/OFFを組み合わせて見たい内容に切り替えてください
+                （流用元の全体: DELETED+UNCHANGED+UNCHANGED_OFFSET_OLD、
+                流用先の全体: ADDED+UNCHANGED+UNCHANGED_OFFSET_NEW、変更箇所だけ: ADDED+DELETED）。
+                図形の色はレイヤーの色に従います。
+                - ADDED: 流用先図面にのみ存在する要素（追加された図形, 完全新規図面は全要素）
+                - DELETED: 流用元図面にのみ存在する要素（削除された図形）
                 - UNCHANGED: 両方の図面に存在し変更がない図形
-                - OLD_UNCHANGED_OFFSET / NEW_UNCHANGED_OFFSET: オフセット補正で変更がないと判断した図形
-                （それぞれ流用元・流用先の座標で描画）
-                - OLD_ALL / NEW_ALL: 流用元(OLD)、流用先(NEW)の図面を上記のレイヤーを合成した図面
+                - UNCHANGED_OFFSET_OLD / UNCHANGED_OFFSET_NEW: オフセット補正で変更がないと判断した図形
+                （それぞれ流用元・流用先の座標で描画。UNCHANGED_OFFSET_OLD は既定で非表示）
                 - diff_labels.xlsx: 各図面の変更ラベル一覧（シート名は新図面の図番）
                 - オフセット補正: {offset_note}
                 """)
@@ -2046,7 +2064,7 @@ def render_step3_diff(complete_pairs):
                         'all_upload_failures', 'all_upload_summary',
                         'all_in_one_files_dict', 'all_in_one_upload_key',
                         'all_in_one_upload_failures', 'all_in_one_upload_summary',
-                        'results', 'zip_data', 'final_zip_data', 'zip_confirmed_ref_signature', 'processing_settings',
+                        'results', 'zip_data', 'zip_generated_at', 'final_zip_data', 'zip_confirmed_ref_signature', 'processing_settings',
                         'master_df', 'drawing_list_df', 'master_file_name', 'added_relationships_count',
                         'has_diff_labels',
                         'diff_preview_expanded',

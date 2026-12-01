@@ -167,20 +167,20 @@ def test_mtext_genuinely_different_text_is_detected():
     assert added == 1
 
 
-# --- compare_dxf_files_and_generate_dxf: file_old/file_new と OLD_DELETED/NEW_ADDED の対応 ---
+# --- compare_dxf_files_and_generate_dxf: file_old/file_new と DELETED/ADDED の対応 ---
 
 def test_file_old_only_is_deleted_file_new_only_is_added():
     """compare_dxf_files_and_generate_dxf() は file_old のみに存在するエンティティを
-    OLD_DELETED、file_new のみに存在するエンティティを NEW_ADDED として出力する契約を
+    DELETED、file_new のみに存在するエンティティを ADDED として出力する契約を
     保証する。
 
     呼び出し元（model/diff_export.py）がこの契約と逆の順で新旧ファイルを渡すと、
-    NEW_ADDED/OLD_DELETED レイヤーの内容が入れ替わる不具合が実際に発生した（実データ
+    ADDED/DELETED レイヤーの内容が入れ替わる不具合が実際に発生した（実データ
     EE4144-613-49D_vs_49C で確認: ADDED レイヤーに旧図面自身のテキスト
     'EE4144-613-49C' が、DELETED レイヤーに新図面自身のテキスト 'EE4144-613-49D' が
     混入していた）。file_old=旧、file_new=新で呼ぶことが正しい契約であることを固定する
     （2026-09-18、オフセット補正機能の組み込みに伴いA/B→OLD/NEW命名統一。レイヤー名も
-    DELETED/ADDED→OLD_DELETED/NEW_ADDEDへ変更）。
+    DELETED/ADDED→DELETED/ADDEDへ変更）。
     """
     import tempfile
 
@@ -207,8 +207,8 @@ def test_file_old_only_is_deleted_file_new_only_is_added():
             if e.dxftype() == 'TEXT':
                 by_layer[getattr(e.dxf, 'layer', '')] = e.dxf.text
 
-        assert by_layer.get('OLD_DELETED') == 'ONLY_IN_OLD'
-        assert by_layer.get('NEW_ADDED') == 'ONLY_IN_NEW'
+        assert by_layer.get('DELETED') == 'ONLY_IN_OLD'
+        assert by_layer.get('ADDED') == 'ONLY_IN_NEW'
 
 
 # --- ignore_color_only_changes: 座標・形状が一致し color だけ異なる場合の扱い ---

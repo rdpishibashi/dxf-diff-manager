@@ -13,12 +13,18 @@ ZIPダウンロードファイル名のデフォルト値（compute_default_zip_
     同じ指番-モジュール-サイドで繰り返し実行する際に個別保存したい場合は、
     ユーザーが「ファイル名を確定」前に手動で "_01" 等を追記する運用に変更している。
 
+    2026-12-01、差分処理の完了時刻を末尾に付ける "_YYYYMMDD_HHMM" を追加した
+    （ユーザー要望: 既定の出力ファイル名にタイムスタンプ〈日付と時刻〉を付けたい）。
+    時刻は引数 generated_at で受け取り、関数の中で現在時刻を取らない（画面の再実行のたびに
+    名前が変わるのを避けるため。app.py が差分処理の完了時に1回だけ決める）。
+
 実行:
     cd DXF-diff-manager
     python -m tests.regression.test_zip_filename_default
 """
 import os
 import sys
+from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
@@ -87,6 +93,31 @@ def _run_all():
             print(f"FAIL: {t.__name__}\n      {e}")
     print(f"\n{len(tests) - len(failures)}/{len(tests)} passed")
     return 1 if failures else 0
+
+
+
+
+GENERATED_AT = datetime(2026, 12, 1, 15, 30, 45)
+
+
+def test_timestamp_appended_to_ledger_based_name():
+    """generated_at を渡すと、台帳から逆算した名前の末尾に _YYYYMMDD_HHMM（分まで）が付く。"""
+    result = app.compute_default_zip_basename("ME24-1001-0_ZC00_405.xlsx", "pair_list", GENERATED_AT)
+    assert result == "dxf_diff_results_TypeC_ME24-1001-0_ZC00_405_20261201_1530", result
+
+
+def test_timestamp_appended_to_legacy_name():
+    """台帳が無い・逆算できない場合の従来名にも時刻が付く。"""
+    assert app.compute_default_zip_basename(None, "all_in_one", GENERATED_AT) == "dxf_diff_results_20261201_1530"
+    assert app.compute_default_zip_basename("my_old_master_file.xlsx", "auto", GENERATED_AT) \
+        == "dxf_diff_results_20261201_1530"
+
+
+def test_default_name_is_stable_for_same_generated_at():
+    """同じ generated_at なら何度呼んでも同じ名前（現在時刻を取らない。再実行で名前が動かない）。"""
+    first = app.compute_default_zip_basename("ME24-1001-0_ZC00_405.xlsx", "auto", GENERATED_AT)
+    second = app.compute_default_zip_basename("ME24-1001-0_ZC00_405.xlsx", "auto", GENERATED_AT)
+    assert first == second
 
 
 if __name__ == '__main__':

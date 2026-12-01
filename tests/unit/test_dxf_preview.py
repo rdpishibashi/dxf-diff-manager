@@ -1,6 +1,6 @@
 """
 このテストが守るもの: 差分DXFのブラウザ内プレビュー（model/dxf_preview.py）が、
-5カテゴリ別レイヤーを共通の座標系で重ね、自己完結HTMLとして返すこと。
+5つのレイヤーを共通の座標系で重ね、自己完結HTMLとして返すこと。
 合成DXF（ezdxf.new()）だけで検証する（実データ不要）。
 """
 
@@ -27,7 +27,7 @@ def _make_dxf(layers_with_entities, off_layers=(), mtext=None):
         doc.layers.add(name)
         doc.modelspace().add_line((i * 10, 0), (i * 10 + 5, 5), dxfattribs={"layer": name, "color": 4})
     for name in off_layers:
-        doc.layers.get(name).off()  # 差分DXFの5カテゴリ層は既定でOFF
+        doc.layers.get(name).off()  # OFF のレイヤー（差分DXFの UNCHANGED_OFFSET_OLD など）も描けること
     if mtext:
         doc.layers.add("UNCHANGED") if "UNCHANGED" not in doc.layers else None
         doc.modelspace().add_mtext(mtext, dxfattribs={"layer": "UNCHANGED", "insert": (0, 20), "char_height": 2.5})
@@ -63,17 +63,17 @@ def test_css_class_names_do_not_collide_between_layers():
 
 def test_missing_offset_layers_are_disabled_not_error():
     """オフセット検出なし（OFFSET層がDXFに無い）でも例外にならず、該当2層は件数0で無効表示になる。"""
-    result = render_layers_svg(_make_dxf(["NEW_ADDED", "OLD_DELETED", "UNCHANGED"]))
+    result = render_layers_svg(_make_dxf(["ADDED", "DELETED", "UNCHANGED"]))
     counts = {layer.name: layer.count for layer in result.layers}
-    assert counts["NEW_UNCHANGED_OFFSET"] == 0 and counts["OLD_UNCHANGED_OFFSET"] == 0
+    assert counts["UNCHANGED_OFFSET_NEW"] == 0 and counts["UNCHANGED_OFFSET_OLD"] == 0
     html_text = build_viewer_html(result)
     assert len(re.findall(r'<input type="checkbox" data-layer="[A-Z_]+" disabled>', html_text)) == 2
 
 
 def test_empty_layer_among_filled_layers_does_not_break():
     """削除0件のような空レイヤーが混ざっても、他レイヤーは描画される。"""
-    result = render_layers_svg(_make_dxf(["NEW_ADDED", "UNCHANGED"]))
-    deleted = next(layer for layer in result.layers if layer.name == "OLD_DELETED")
+    result = render_layers_svg(_make_dxf(["ADDED", "UNCHANGED"]))
+    deleted = next(layer for layer in result.layers if layer.name == "DELETED")
     assert deleted.count == 0 and deleted.inner_svg == ""
     assert not result.empty
 
@@ -93,8 +93,8 @@ def test_zero_entities_returns_empty_result_and_message():
 
 
 def test_entities_on_non_preview_layers_only_is_empty():
-    """プレビュー対象外レイヤー（OLD_ALL等の複製層）にしか図形が無い場合も empty 扱い。"""
-    result = render_layers_svg(_make_dxf(["OLD_ALL", "NEW_ALL"]))
+    """プレビュー対象外のレイヤーにしか図形が無い場合も empty 扱い。"""
+    result = render_layers_svg(_make_dxf(["OTHER_A", "OTHER_B"]))
     assert result.empty
 
 
