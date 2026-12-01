@@ -107,12 +107,12 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
         master_df: 図面管理台帳DataFrame（Noneでない場合はZIPに含める）
         master_filename: 図面管理台帳のファイル名（Noneの場合はconfigのデフォルト名を使用）
         tolerance: 座標許容誤差（Noneの場合はconfigのデフォルト値を使用）
-        deleted_color: OLD_DELETEDエンティティの色（Noneの場合はconfigのデフォルト値を使用）
-        added_color: NEW_ADDEDエンティティの色（Noneの場合はconfigのデフォルト値を使用）
+        deleted_color: DELETEDエンティティの色（Noneの場合はconfigのデフォルト値を使用）
+        added_color: ADDEDエンティティの色（Noneの場合はconfigのデフォルト値を使用）
         unchanged_color: 変更なしエンティティの色（Noneの場合はconfigのデフォルト値を使用）
-        unchanged_offset_old_color: OLD_UNCHANGED_OFFSETエンティティの色
+        unchanged_offset_old_color: UNCHANGED_OFFSET_OLDエンティティの色
             （Noneの場合はconfigのデフォルト値を使用）
-        unchanged_offset_new_color: NEW_UNCHANGED_OFFSETエンティティの色
+        unchanged_offset_new_color: UNCHANGED_OFFSET_NEWエンティティの色
             （Noneの場合はconfigのデフォルト値を使用）
         diff_label_patterns: diff_labels.xlsx の差分行を絞り込む先頭一致の正規表現リスト
             （Noneの場合は config.label_filter_config.DIFF_LABEL_PREFIX_PATTERNS を使用。
@@ -135,7 +135,7 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
             新規の Child Drawing Number のみが追加される（update_drawing_list 参照）
         label_only: True の場合、diff_labels.xlsx のラベル比較を座標を使わず
             ラベル文字列だけで行う（compute_label_differences の label_only 参照）。
-            差分DXF（図形のNEW_ADDED/OLD_DELETED/UNCHANGED判定）には影響しない。
+            差分DXF（図形のADDED/DELETED/UNCHANGED判定）には影響しない。
             True の場合、ignore_moved_labels は無視される（座標を見ないラベルのみ
             比較は移動の吸収を最初から内包しているため）。
         offset_detection: 差分DXFのオフセット補正（変更がなく平行移動した一定の
@@ -260,14 +260,14 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
                     progress_callback(index - 1, total_pairs, f"{main_drawing} vs {source_drawing} 処理中")
 
                 # DXF比較処理。compare_dxf_files_and_generate_dxf() は file_old のみに
-                # 存在するエンティティを OLD_DELETED、file_new のみに存在するエンティティを
-                # NEW_ADDED として出力する（標準的な diff の慣習: file_old=旧基準、
+                # 存在するエンティティを DELETED、file_new のみに存在するエンティティを
+                # ADDED として出力する（標準的な diff の慣習: file_old=旧基準、
                 # file_new=新比較対象）。そのため流用元図番（旧）を file_old、図番（新）を
                 # file_new に渡す（2026-07 修正: 以前は新旧が逆で ADDED/DELETED レイヤーの
                 # 内容が入れ替わっていた不具合があった）。
                 success, entity_counts = compare_dxf_files_and_generate_dxf(
-                    source_file_path,      # 基準ファイルOLD (旧) → OLD_DELETED の判定基準
-                    main_file_path,        # 比較対象ファイルNEW (新) → NEW_ADDED の判定基準
+                    source_file_path,      # 基準ファイルOLD (旧) → DELETED の判定基準
+                    main_file_path,        # 比較対象ファイルNEW (新) → ADDED の判定基準
                     temp_output,
                     tolerance=tolerance,
                     deleted_color=deleted_color,
