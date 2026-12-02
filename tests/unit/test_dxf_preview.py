@@ -202,3 +202,50 @@ def test_layer_panel_true_keeps_layers_and_has_fullscreen():
     assert "<button data-preset" in html_text and '<input type="checkbox" data-layer' in html_text
     assert 'id="fit"' in html_text and 'id="fs"' in html_text and 'id="pop"' in html_text
     assert "#wrap:fullscreen{height:100vh !important}" in html_text
+
+
+# ---------------------------------------------------------------------------
+# ペーパースペースのレイアウトを描く（render_drawing_svg(layout_name=...)）
+# ---------------------------------------------------------------------------
+
+PAPER_LAYOUT = "ICADSX Layout"
+
+
+def _make_paper_layout_dxf():
+    """モデル空間に線と文字 MODEL-TEXT、ペーパースペース「ICADSX Layout」に枠の線と文字 FRAME-TEXT と、
+    モデル空間を映す VIEWPORT を持つ DXF。"""
+    doc = ezdxf.new("R2018")
+    msp = doc.modelspace()
+    msp.add_line((0, 0), (100, 50))
+    msp.add_text("MODEL-TEXT", height=5, dxfattribs={"insert": (10, 10)})
+    paper = doc.layouts.new(PAPER_LAYOUT)
+    paper.add_line((0, 0), (400, 0))
+    paper.add_text("FRAME-TEXT", height=5, dxfattribs={"insert": (20, 200)})
+    paper.add_viewport(center=(150, 100), size=(200, 100), view_center_point=(50, 25), view_height=100)
+    buf = io.StringIO()
+    doc.write(buf)
+    return buf.getvalue().encode("utf-8")
+
+
+def test_render_drawing_svg_default_draws_model_space_only_even_with_paper_layout():
+    """layout_name を渡さなければ、ペーパースペースがあってもモデル空間だけを描く（DXF-diff-manager の他図面の表示・
+    HostPL-comparer の図面 viewer の既存の動き。ICADSX の図面で図面枠が出ない件は layout_name で対応する）。"""
+    result = render_drawing_svg(_make_paper_layout_dxf(), collect_texts=True)
+    assert [t["t"] for t in result.texts] == ["MODEL-TEXT"]
+    assert result.layers[0].count == 2  # モデル空間の図形数（線と文字）
+
+
+def test_render_drawing_svg_paper_layout_draws_frame_and_viewport_content_with_search_index():
+    """layout_name にペーパースペース名を渡すと、そのレイアウトの文字（図面枠・図面情報）と、VIEWPORT 越しに映る
+    モデル空間の文字の両方が描かれ、索引に入り、輪郭に data-t が付く（検索で赤くできる）。"""
+    result = render_drawing_svg(_make_paper_layout_dxf(), collect_texts=True, layout_name=PAPER_LAYOUT)
+    assert not result.empty
+    assert sorted(t["t"] for t in result.texts) == ["FRAME-TEXT", "MODEL-TEXT"]
+    tagged = set(re.findall(r'data-t="(\d+)"', result.layers[0].inner_svg))
+    assert tagged == {str(i) for i in range(len(result.texts))}
+
+
+def test_render_drawing_svg_unknown_layout_name_raises():
+    """存在しないレイアウト名は例外にする（呼び出し側が存在を確かめてから渡す）。"""
+    with pytest.raises(Exception):
+        render_drawing_svg(_make_paper_layout_dxf(), layout_name="NO SUCH LAYOUT")
