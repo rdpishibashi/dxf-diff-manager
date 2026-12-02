@@ -36,7 +36,7 @@ from model.master_ledger import (
 from model.clock import now_jst
 from model.diff_export import create_diff_zip, DIFF_LABELS_FILENAME
 from model.offset_detector import OffsetDetectionConfig
-from model.dxf_preview import render_layers_svg, render_drawing_svg, build_viewer_html
+from model.dxf_preview import AUTO_LAYOUT, render_layers_svg, render_drawing_svg, build_viewer_html
 from model.pdf_preview import render_pdf_svg, build_pdf_viewer_html, DEFAULT_MAX_PAGES
 from model.reference_drawings import detect_drawing_format, build_download_zip
 from model import designator_master
@@ -144,7 +144,7 @@ def render_reference_html(data: bytes, fmt: str):
                   if total_pages > DEFAULT_MAX_PAGES else None)
         # PDF は画像で描くのでフォントは不要。viewer が result.cjk_font=None のときに左パネルへ出す注意書きを消す
         return (build_pdf_viewer_html(result, height_px=CIRCUIT_PREVIEW_HEIGHT_PX), True, result.empty), notice
-    result = render_drawing_svg(data)
+    result = render_drawing_svg(data, layout_name=AUTO_LAYOUT)  # ICADSX の図面は図面枠・図面情報のあるペーパースペースを描く
     return (build_viewer_html(result, height_px=CIRCUIT_PREVIEW_HEIGHT_PX, layer_panel=False),
             result.cjk_font is not None, result.empty), None
 

@@ -80,3 +80,23 @@ def test_summary_reference_column_joined_with_comma_space_incl_none_source():
 
 def test_folder_name():
     assert reference_folder_name("A_vs_B.dxf") == "A_vs_B"
+
+
+def test_reference_dxf_viewer_asks_for_auto_layout_so_icadsx_title_block_is_drawn(monkeypatch):
+    """守るもの: 「他図面の表示」の DXF（app.render_reference_html）が render_drawing_svg に AUTO_LAYOUT を渡す。
+    ICADSX で作られた図面は図面枠・図面情報をペーパースペース「ICADSX Layout」に持つので、モデル空間だけでは図面枠が出ない
+    （規則と描画は tests/unit/test_dxf_preview.py が守る）。"""
+    import ezdxf
+    import io
+    import app
+    from model.dxf_preview import AUTO_LAYOUT
+
+    doc = ezdxf.new("R2018")
+    doc.modelspace().add_line((0, 0), (10, 10))
+    buf = io.StringIO()
+    doc.write(buf)
+    calls = []
+    original = app.render_drawing_svg
+    monkeypatch.setattr(app, "render_drawing_svg", lambda data, **kw: calls.append(kw) or original(data, **kw))
+    (html_text, _has_font, _is_empty), notice = app.render_reference_html(buf.getvalue().encode("utf-8"), "dxf")
+    assert calls == [{"layout_name": AUTO_LAYOUT}] and notice is None and "全体表示" in html_text
