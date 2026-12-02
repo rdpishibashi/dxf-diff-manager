@@ -15,7 +15,8 @@ import ezdxf
 import pytest
 
 from model import dxf_preview
-from model.dxf_preview import PREVIEW_LAYERS, build_viewer_html, render_drawing_svg, render_layers_svg
+from model.dxf_preview import (AUTO_LAYOUT, PAPER_LAYOUT_NAME, PREVIEW_LAYERS, build_viewer_html, render_drawing_svg,
+                               render_layers_svg)
 
 ALL_LAYERS = [name for name, _, _ in PREVIEW_LAYERS]
 
@@ -208,20 +209,21 @@ def test_layer_panel_true_keeps_layers_and_has_fullscreen():
 # ペーパースペースのレイアウトを描く（render_drawing_svg(layout_name=...)）
 # ---------------------------------------------------------------------------
 
-PAPER_LAYOUT = "ICADSX Layout"
+PAPER_LAYOUT = PAPER_LAYOUT_NAME
 
 
-def _make_paper_layout_dxf():
+def _make_paper_layout_dxf(paper_content=True):
     """モデル空間に線と文字 MODEL-TEXT、ペーパースペース「ICADSX Layout」に枠の線と文字 FRAME-TEXT と、
-    モデル空間を映す VIEWPORT を持つ DXF。"""
+    モデル空間を映す VIEWPORT を持つ DXF。paper_content=False なら、レイアウトは作るが何も置かない。"""
     doc = ezdxf.new("R2018")
     msp = doc.modelspace()
     msp.add_line((0, 0), (100, 50))
     msp.add_text("MODEL-TEXT", height=5, dxfattribs={"insert": (10, 10)})
     paper = doc.layouts.new(PAPER_LAYOUT)
-    paper.add_line((0, 0), (400, 0))
-    paper.add_text("FRAME-TEXT", height=5, dxfattribs={"insert": (20, 200)})
-    paper.add_viewport(center=(150, 100), size=(200, 100), view_center_point=(50, 25), view_height=100)
+    if paper_content:
+        paper.add_line((0, 0), (400, 0))
+        paper.add_text("FRAME-TEXT", height=5, dxfattribs={"insert": (20, 200)})
+        paper.add_viewport(center=(150, 100), size=(200, 100), view_center_point=(50, 25), view_height=100)
     buf = io.StringIO()
     doc.write(buf)
     return buf.getvalue().encode("utf-8")
@@ -249,3 +251,33 @@ def test_render_drawing_svg_unknown_layout_name_raises():
     """存在しないレイアウト名は例外にする（呼び出し側が存在を確かめてから渡す）。"""
     with pytest.raises(Exception):
         render_drawing_svg(_make_paper_layout_dxf(), layout_name="NO SUCH LAYOUT")
+
+
+def test_render_drawing_svg_auto_layout_draws_icadsx_layout_and_reports_its_name():
+    """AUTO_LAYOUT は「ICADSX Layout」があればそれを描き（図面枠・図面情報＋VIEWPORT 内のモデル空間）、描いた名前を返す。
+    DXF-diff-manager の他図面の表示・HostPL-comparer・DXF-browser-viewer が使う（DXF-viewer と同じ規則）。"""
+    result = render_drawing_svg(_make_paper_layout_dxf(), collect_texts=True, layout_name=AUTO_LAYOUT)
+    assert result.layout_name == PAPER_LAYOUT and not result.empty
+    assert sorted(t["t"] for t in result.texts) == ["FRAME-TEXT", "MODEL-TEXT"]
+
+
+def test_render_drawing_svg_auto_layout_without_icadsx_layout_is_model_space_same_as_default():
+    """「ICADSX Layout」が無い図面は、AUTO_LAYOUT でも従来（既定）と同じモデル空間の出力（layout_name は None）。"""
+    data = _make_plain_dxf()
+    auto = render_drawing_svg(data, layout_name=AUTO_LAYOUT)
+    default = render_drawing_svg(data)
+    assert auto.layout_name is None and default.layout_name is None
+    assert auto.layers[0].inner_svg == default.layers[0].inner_svg and auto.view_box == default.view_box
+
+
+def test_render_drawing_svg_auto_layout_falls_back_to_model_space_when_paper_layout_is_empty():
+    """「ICADSX Layout」に描くものが無ければ、モデル空間で描き直す（図面が真っ白にならない）。"""
+    result = render_drawing_svg(_make_paper_layout_dxf(paper_content=False), collect_texts=True, layout_name=AUTO_LAYOUT)
+    assert result.layout_name is None and not result.empty
+    assert [t["t"] for t in result.texts] == ["MODEL-TEXT"]
+
+
+def test_render_drawing_svg_explicit_layout_name_is_reported_and_default_is_none():
+    data = _make_paper_layout_dxf()
+    assert render_drawing_svg(data, layout_name=PAPER_LAYOUT).layout_name == PAPER_LAYOUT
+    assert render_drawing_svg(data).layout_name is None
