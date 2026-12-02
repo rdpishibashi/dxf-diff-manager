@@ -6,9 +6,10 @@ streamlit には依存しないため、`tests/` から直接ユニットテス�
 """
 import re
 from io import BytesIO
-from datetime import datetime
 
 import pandas as pd
+
+from model.clock import now_jst
 
 DRAWING_LIST_SHEET_NAME = "Package List"  # 旧名 "Drawing List"（2026-09 改名）
 # 旧名で出力された既存台帳を再アップロードしても読めるよう、後方互換の探索候補として保持する。
@@ -170,7 +171,7 @@ def update_parent_child_master(master_df, new_pairs):
 
         if exists:
             # 既存レコードを更新（Child/Parent/Noteは保持）
-            current_date = datetime.now()
+            current_date = now_jst()
 
             # 必要な列が存在しない場合は追加（文字列型として明示）
             if 'Relation' not in updated_df.columns:
@@ -247,7 +248,7 @@ def update_parent_child_master(master_df, new_pairs):
                 'Relation': relation,
                 'Title': title,
                 'Subtitle': subtitle,
-                'Recorded Date': datetime.now()
+                'Recorded Date': now_jst()
             }
 
             # エンティティ数を追加（完全新規図面は上記と同じ規則。2026-06 追加）
@@ -431,7 +432,7 @@ def update_drawing_list(drawing_list_df, new_entries, shiban, module, side):
             'Unchanged Offset Entities': entry.get('unchanged_offset_entities'),
             'Title': entry.get('title'),
             'Subtitle': entry.get('subtitle'),
-            'Recorded Date': datetime.now(),
+            'Recorded Date': now_jst(),
         })
 
     added_count = len(new_records)

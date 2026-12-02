@@ -8,7 +8,6 @@ from pathlib import Path
 import zipfile
 from io import BytesIO
 import pandas as pd
-from datetime import datetime
 import gc
 import hashlib
 import time
@@ -34,6 +33,7 @@ from model.master_ledger import (
     parse_master_filename,
     master_filename_warning,
 )
+from model.clock import now_jst
 from model.diff_export import create_diff_zip, DIFF_LABELS_FILENAME
 from model.offset_detector import OffsetDetectionConfig
 from model.dxf_preview import render_layers_svg, render_drawing_svg, build_viewer_html
@@ -1670,7 +1670,7 @@ def render_step3_diff(complete_pairs):
                     st.session_state.zip_data = zip_data
                     # ZIPファイル名の既定値に付ける時刻。処理完了時に1回だけ決めて固定する
                     # （画面の再実行のたびに現在時刻を取ると、名前が変わり続けてしまう）
-                    st.session_state.zip_generated_at = datetime.now()
+                    st.session_state.zip_generated_at = now_jst()
                     st.session_state.results = results
                     st.session_state.has_diff_labels = bool(diff_labels_excel)
                     st.session_state.designator_master_status = master_index_status
