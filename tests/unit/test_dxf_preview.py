@@ -205,6 +205,17 @@ def test_layer_panel_true_keeps_layers_and_has_fullscreen():
     assert "#wrap:fullscreen{height:100vh !important}" in html_text
 
 
+def test_offset_layers_are_labeled_hosei_in_the_layer_list():
+    """レイヤー一覧のオフセット2行の表示名は「オフセットNEW補正」「オフセットOLD補正」（2026-12-03 ユーザー指示。
+    4プロジェクトの viewer で共通。旧「オフセット一致（…座標）」に戻さない）。"""
+    labels = {name: label for name, label, _ in PREVIEW_LAYERS}
+    assert labels["UNCHANGED_OFFSET_NEW"] == "オフセットNEW補正"
+    assert labels["UNCHANGED_OFFSET_OLD"] == "オフセットOLD補正"
+    html_text = build_viewer_html(render_layers_svg(_make_dxf(ALL_LAYERS)))
+    assert "オフセットNEW補正" in html_text and "オフセットOLD補正" in html_text
+    assert "座標）" not in html_text
+
+
 # ---------------------------------------------------------------------------
 # ペーパースペースのレイアウトを描く（render_drawing_svg(layout_name=...)）
 # ---------------------------------------------------------------------------
