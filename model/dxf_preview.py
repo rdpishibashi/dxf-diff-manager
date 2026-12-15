@@ -22,6 +22,10 @@
   描画と同じ経路（`Frontend` のサブクラス）で集め、SVG 座標の矩形つきで `PreviewResult.texts` に入れる。
   `build_viewer_html(search_panel=True)` が左パネルに検索欄を出し、索引を JSON で埋め込んで、ブラウザの JS が
   照合と、一致した文字の赤い表示をする（再描画しない。拡大位置を保つ）。`search_panel=False` の HTML は Search の有無で変わらない
+- 差分DXFのペーパースペース: ICADSX の組立図の差分DXFは、旧・新の図面枠・注記と新図面の VIEWPORT を、レイアウト
+  「ICADSX Layout」に同じ5レイヤー名で持つ。`render_layers_svg(layout_name=…)` がそのレイアウトを（VIEWPORT 越しの
+  モデル空間の差分も含めて）レイヤー別に描く。既定の `None` はモデル空間。画面は `PreviewResult.has_paper_layout` を見て、
+  「用紙／モデル」の切替（`SPACE_*`・`layout_for_space()`）を出す
 """
 
 import html
@@ -107,6 +111,8 @@ class PreviewResult:
     empty: bool = False
     # render_drawing_svg が描いたペーパースペースのレイアウト名（モデル空間を描いたときは None）
     layout_name: Optional[str] = None
+    # 読んだ図面にペーパースペース PAPER_LAYOUT_NAME があるか（どちらを描いたかに関係なく）。画面が「用紙／モデル」の切替を出すかの判定に使う
+    has_paper_layout: bool = False
     # collect_texts=True のときだけ入る検索用の索引: {"t": 表示文字列, "n": 照合用に正規化した文字列,
     # "l": レイヤー名, "b": [x, y, w, h]（SVG 座標）, 省略可: "g"（n の各文字の輪郭の番号）・"w"（文字ごとの対応なし）}
     texts: List[dict] = field(default_factory=list)
@@ -313,8 +319,12 @@ def _tag_glyphs(groups: List[ET.Element], collected: list, matrix, base: int) ->
                 elements.pop(0).set("data-t", str(base + offset))
 
 
-def _draw_layer(doc, layer_name: str, collected: Optional[list] = None) -> svg.SVGBackend:
-    """指定レイヤーだけを表示状態にして SVGBackend に描画する。collected を渡すと描かれる文字も集める。"""
+def _draw_layer(doc, layer_name: str, collected: Optional[list] = None, layout=None,
+                bbox_cache=None) -> svg.SVGBackend:
+    """指定レイヤーだけを表示状態にして SVGBackend に描画する。collected を渡すと描かれる文字も集める。
+
+    layout=None はモデル空間。ペーパースペースの Layout を渡すと、そのレイアウト（VIEWPORT 越しのモデル空間を含む）を描く。
+    """
     ctx = RenderContext(doc)
 
     def _override(layer_properties):
@@ -324,10 +334,11 @@ def _draw_layer(doc, layer_name: str, collected: Optional[list] = None) -> svg.S
     ctx.set_layer_properties_override(_override)
     backend = svg.SVGBackend()
     cfg = drawing_config.Configuration(background_policy=drawing_config.BackgroundPolicy.BLACK)
+    target = doc.modelspace() if layout is None else layout
     if collected is None:
-        Frontend(ctx, backend, config=cfg).draw_layout(doc.modelspace())
+        Frontend(ctx, backend, config=cfg, bbox_cache=bbox_cache).draw_layout(target)
     else:
-        _TextCollectingFrontend(ctx, backend, cfg, collected=collected).draw_layout(doc.modelspace())
+        _TextCollectingFrontend(ctx, backend, cfg, collected=collected, bbox_cache=bbox_cache).draw_layout(target)
     return backend
 
 
@@ -351,11 +362,16 @@ def _prefix_classes(root: ET.Element, prefix: str) -> Tuple[List[ET.Element], Li
     return styles, groups
 
 
-def render_layers_svg(dxf_bytes: bytes, collect_texts: bool = False) -> PreviewResult:
+def render_layers_svg(dxf_bytes: bytes, collect_texts: bool = False, layout_name=None) -> PreviewResult:
     """差分DXFのバイト列からカテゴリ別レイヤーの SVG を生成する。
 
     元の dxf_bytes は変更しない（フォント差し替えは読み込んだ doc に対してのみ行う）。
     collect_texts=True のとき、描かれる文字を `PreviewResult.texts`（検索用の索引）に入れる。
+    layout_name=None（既定）はモデル空間（出力は layout_name を持たなかった頃と同じ）。ペーパースペースのレイアウト名を渡すと、
+    そのレイアウト（図面枠・注記と、VIEWPORT 越しのモデル空間）を同じ5レイヤーで描く（名前のレイアウトが無ければ例外）。
+    `AUTO_LAYOUT` を渡すと、`PAPER_LAYOUT_NAME` のレイアウトがあればそれを、無ければモデル空間を描く（ペーパースペースに
+    描くものが無ければモデル空間で描き直す）。描いたレイアウト名は `PreviewResult.layout_name`（モデル空間は None）。
+    `PreviewResult.has_paper_layout` は、図面が `PAPER_LAYOUT_NAME` を持つか。
     """
     if not PREVIEW_LAYERS:
         raise RuntimeError("差分DXFのレイヤー色（config.diff_config）がありません")
@@ -364,14 +380,35 @@ def render_layers_svg(dxf_bytes: bytes, collect_texts: bool = False) -> PreviewR
     if cjk_font:
         _apply_cjk_font(doc, cjk_font)
 
-    msp = doc.modelspace()
-    counts = {name: 0 for name, _, _ in PREVIEW_LAYERS}
-    for entity in msp:
-        layer = entity.dxf.layer
-        if layer in counts:
-            counts[layer] += 1
+    has_paper = PAPER_LAYOUT_NAME in doc.layouts.names()
+    if layout_name is AUTO_LAYOUT:
+        paper = PAPER_LAYOUT_NAME if has_paper else None
+        result = _render_layers_layout(doc, cjk_font, collect_texts, paper)
+        if paper is not None and result.empty:
+            result = _render_layers_layout(doc, cjk_font, collect_texts, None)
+    else:
+        result = _render_layers_layout(doc, cjk_font, collect_texts, layout_name)
+    result.has_paper_layout = has_paper
+    return result
 
-    result = PreviewResult(cjk_font=cjk_font)
+
+def _render_layers_layout(doc, cjk_font: Optional[str], collect_texts: bool,
+                          layout_name: Optional[str]) -> PreviewResult:
+    """読み込み済みの差分DXFの doc の1つのレイアウト（None はモデル空間）を、カテゴリ別レイヤーの SVG にする。"""
+    msp = doc.modelspace()
+    paper = None if layout_name is None else doc.layouts.get(layout_name)
+    counts = {name: 0 for name, _, _ in PREVIEW_LAYERS}
+    # ペーパースペースでは、そのレイアウトの図形に加え、VIEWPORT 越しに映るモデル空間の図形も描かれる
+    for space in (msp,) if paper is None else (paper, msp):
+        for entity in space:
+            layer = entity.dxf.layer
+            if layer in counts:
+                counts[layer] += 1
+    # ペーパースペースは VIEWPORT ごとにモデル空間を描き直すので、ビューポートから見えない図形を省くキャッシュを全レイヤーで共有する
+    # （モデル空間の出力は変えないよう、渡さない）
+    bbox_cache = None if paper is None else ezdxf_bbox.Cache()
+
+    result = PreviewResult(cjk_font=cjk_font, layout_name=layout_name)
     if not any(counts.values()):
         result.empty = True
         for name, label, aci in PREVIEW_LAYERS:
@@ -386,7 +423,7 @@ def render_layers_svg(dxf_bytes: bytes, collect_texts: bool = False) -> PreviewR
         if counts[name] == 0:
             continue
         collected = [] if collect_texts else None
-        backend = _draw_layer(doc, name, collected)
+        backend = _draw_layer(doc, name, collected, paper, bbox_cache)
         backends[name] = backend
         collected_by_layer[name] = collected
         bbox = backend.player().bbox()
@@ -431,6 +468,20 @@ PAPER_LAYOUT_NAME = "ICADSX Layout"
 # `render_drawing_svg(layout_name=AUTO_LAYOUT)`: PAPER_LAYOUT_NAME のレイアウトがあればそれ、無ければモデル空間を描く
 AUTO_LAYOUT = object()
 
+# 差分DXFの viewer の「表示する空間」の切替（DXF-diff-manager・DXF-visual-diff・DXF-browser-viewer が共通に使う）。
+# 切替は `PreviewResult.has_paper_layout` が True の図面だけに出す。既定は用紙
+SPACE_WIDGET_LABEL = "表示する空間"
+SPACE_PAPER_LABEL = "用紙（ICADSX Layout）"
+SPACE_MODEL_LABEL = "モデル"
+SPACE_LABELS = (SPACE_PAPER_LABEL, SPACE_MODEL_LABEL)
+SPACE_PAPER_NOTE = ("用紙では、ビューポートの外にある図形（旧図面にしか無い図形など）は見えません。"
+                    "「モデル」で全体を確認できます。")
+
+
+def layout_for_space(label) -> object:
+    """切替の選択肢から `render_layers_svg(layout_name=…)` に渡す値を返す。「モデル」は None、それ以外（用紙・未選択・未知の値）は `AUTO_LAYOUT`。"""
+    return None if label == SPACE_MODEL_LABEL else AUTO_LAYOUT
+
 
 def render_drawing_svg(dxf_bytes: bytes, collect_texts: bool = False, layout_name=None) -> PreviewResult:
     """任意の DXF を、元の色のまま1枚の SVG にする（「他図面の表示」用）。
@@ -448,12 +499,15 @@ def render_drawing_svg(dxf_bytes: bytes, collect_texts: bool = False, layout_nam
     if cjk_font:
         _apply_cjk_font(doc, cjk_font)
 
+    has_paper = PAPER_LAYOUT_NAME in doc.layouts.names_in_taborder()
     if layout_name is not AUTO_LAYOUT:
-        return _render_drawing_layout(doc, cjk_font, collect_texts, layout_name)
-    paper = PAPER_LAYOUT_NAME if PAPER_LAYOUT_NAME in doc.layouts.names_in_taborder() else None
-    result = _render_drawing_layout(doc, cjk_font, collect_texts, paper)
-    if paper is not None and result.empty:
-        result = _render_drawing_layout(doc, cjk_font, collect_texts, None)
+        result = _render_drawing_layout(doc, cjk_font, collect_texts, layout_name)
+    else:
+        paper = PAPER_LAYOUT_NAME if has_paper else None
+        result = _render_drawing_layout(doc, cjk_font, collect_texts, paper)
+        if paper is not None and result.empty:
+            result = _render_drawing_layout(doc, cjk_font, collect_texts, None)
+    result.has_paper_layout = has_paper
     return result
 
 
