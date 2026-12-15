@@ -41,6 +41,23 @@ HATCH_PATHS_ATTRIBUTE = 'hatch_paths'
 # （ブロック内の局所座標の単位）。
 HATCH_FLATTEN_DISTANCE = 0.05
 
+# ペーパースペースの比較（ICADSX の図面）。ICADSX で作られた図面は、図面枠・図面情報・注記を
+# ペーパースペース「ICADSX Layout」に直接持ち、モデル空間の各ビューを VIEWPORT で縮尺を変えて
+# 配置する。比べるペーパースペースはこの1つだけ（dxf_preview.PAPER_LAYOUT_NAME・
+# DXF-viewer の `_initial_layout_name()` と同じ値。dxf_preview は重い依存を持つので import しない）。
+PAPER_LAYOUT_NAME = "ICADSX Layout"
+# 差分DXFに写すビューポートのレイヤー名（元の図面と同じ。表示 ON・印刷しない）。
+# ⚠️ OFF にしてはいけない（ezdxf はレイヤーが OFF のビューポートの中身を描かない）
+VIEWPORT_LAYER_NAME = "VIEWPORTS"
+# ビューポートの写す属性のうち、add_viewport() の引数にならないもの（dxf.set() で写す）。
+# ICADSX のビューポートは view_center_point が (0,0) で、どこを映すかを view_target_point で持つ
+VIEWPORT_EXTRA_ATTRIBUTES = ('view_target_point', 'view_direction_vector', 'view_twist_angle',
+                             'flags', 'status')
+# ページ設定として写す属性（layout.dxf_layout.dxf から読む）
+PAGE_SETUP_ATTRIBUTES = ('paper_width', 'paper_height', 'top_margin', 'right_margin',
+                         'bottom_margin', 'left_margin', 'plot_origin_x_offset',
+                         'plot_origin_y_offset', 'limmin', 'limmax')
+
 
 class ToleranceConfig:
     """許容誤差設定クラス"""
@@ -476,18 +493,26 @@ class EntityExpander:
             if 'width' in clean_attrs:
                 transformed_attrs['width'] = clean_attrs['width'] * scale_x
     
-    def expand_insert_entities(self, doc, doc_label: str) -> List[Dict]:
+    def expand_insert_entities(self, doc, doc_label: str, layout=None) -> List[Dict]:
         """INSERTエンティティを展開して絶対座標エンティティリストを作成
-        （ブロック内にさらにINSERTがある「ネストINSERT」も再帰的に展開する）"""
+        （ブロック内にさらにINSERTがある「ネストINSERT」も再帰的に展開する）
+
+        layout: 展開するレイアウト。None（既定）はモデル空間。ペーパースペースのレイアウトを
+            渡すと、そのレイアウトの図形を展開する（VIEWPORT は図形として扱わず除く。
+            ビューポートの変更は比較しない）。既定の挙動は変えないこと（`extra_labels.py` は
+            引数なしで呼び、モデル空間の寸法値・属性値だけを取る）。"""
         expanded_entities = []
 
         # off/frozen レイヤー上のエンティティ（＝図面に表示されない）を除外するための
         # レイヤー可視性マップを構築する。
         self._build_layer_visibility(doc)
 
-        msp = doc.modelspace()
-        for entity in msp:
+        space = doc.modelspace() if layout is None else layout
+        for entity in space:
             entity_type = entity.dxftype()
+
+            if layout is not None and entity_type == 'VIEWPORT':
+                continue
 
             if entity_type == 'INSERT':
                 # INSERT 自身が off/frozen レイヤーにあれば、その参照全体が表示されない。
@@ -698,6 +723,62 @@ def translate_absolute_entity(absolute_entity: Dict, offset: Tuple[float, float]
 
     translated['attributes'] = attrs
     return translated
+
+
+def get_paper_layout(doc):
+    """比べるペーパースペース（PAPER_LAYOUT_NAME）のレイアウトを返す。無ければ None。"""
+    try:
+        if PAPER_LAYOUT_NAME in doc.layouts.names():
+            return doc.layouts.get(PAPER_LAYOUT_NAME)
+    except Exception as e:
+        logger.warning(f"Failed to look up paper layout: {e}")
+    return None
+
+
+def _plain(value):
+    """ezdxf の Vec3 などを tuple にする（ezdxf のオブジェクトを保持しないため）。"""
+    if hasattr(value, 'x') and hasattr(value, 'y'):
+        return (value.x, value.y, getattr(value, 'z', 0.0))
+    return value
+
+
+def extract_paper_setup(layout) -> Dict[str, Any]:
+    """ペーパースペースのページ設定とビューポートを、ただの dict・list で取り出す。
+
+    差分DXFにペーパースペースを作るときに写す情報。ezdxf のオブジェクトを持たないので、
+    DXF の doc を捨ててからでも使え、PairFileCache に入れて複数ペアで共有してよい
+    （読み取り専用）。
+
+    Returns:
+        {'page': {属性名: 値}（PAGE_SETUP_ATTRIBUTES のうち持っているもの）,
+         'viewports': [{'center', 'width', 'height', 'view_center_point', 'view_height',
+                        および VIEWPORT_EXTRA_ATTRIBUTES のうち持っているもの}, ...]}
+        ビューポートは status 1（ペーパースペース自身の全体ビューポート）を除く。
+        ビューポート別の凍結レイヤーは写さない（元のレイヤー名は差分DXFに無い）。
+    """
+    layout_dxf = layout.dxf_layout.dxf
+    page = {}
+    for name in PAGE_SETUP_ATTRIBUTES:
+        if layout_dxf.hasattr(name):
+            page[name] = _plain(layout_dxf.get(name))
+
+    viewports = []
+    for viewport in layout.query('VIEWPORT'):
+        vdxf = viewport.dxf
+        if vdxf.get('status', 0) == 1:
+            continue
+        item = {
+            'center': _plain(vdxf.get('center')),
+            'width': vdxf.get('width'),
+            'height': vdxf.get('height'),
+            'view_center_point': _plain(vdxf.get('view_center_point')),
+            'view_height': vdxf.get('view_height'),
+        }
+        for name in VIEWPORT_EXTRA_ATTRIBUTES:
+            if vdxf.hasattr(name):
+                item[name] = _plain(vdxf.get(name))
+        viewports.append(item)
+    return {'page': page, 'viewports': viewports}
 
 
 class SignatureGenerator:
@@ -1005,14 +1086,16 @@ class DiffAnalyzer:
         except Exception:
             pass
     
-    def extract_entities_from_doc(self, doc, doc_label: str, expander: EntityExpander) -> Tuple[Dict[str, List], Dict[str, Dict], Dict[str, Set[str]], Dict[str, Tuple[List[float], str]]]:
-        """ドキュメントからエンティティを抽出"""
+    def extract_entities_from_doc(self, doc, doc_label: str, expander: EntityExpander,
+                                  layout=None) -> Tuple[Dict[str, List], Dict[str, Dict], Dict[str, Set[str]], Dict[str, Tuple[List[float], str]]]:
+        """ドキュメントからエンティティを抽出（layout が None ならモデル空間、
+        ペーパースペースのレイアウトを渡せばそのレイアウト）"""
         entities_by_hash = defaultdict(list)
         hash_to_entity_data = {}
         hash_to_locations = defaultdict(set)
         linetype_patterns = extract_linetype_patterns(doc)
 
-        absolute_entities = expander.expand_insert_entities(doc, doc_label)
+        absolute_entities = expander.expand_insert_entities(doc, doc_label, layout=layout)
         
         for absolute_entity in absolute_entities:
             try:
@@ -1381,13 +1464,56 @@ class OutputGenerator:
             logger.warning(f"Error ensuring Japanese text compatibility: {e}")
             # エラーの場合は元のファイルをそのまま使用
     
+    @staticmethod
+    def _create_paper_layout(new_doc, setup: Dict[str, Any]):
+        """差分DXFにペーパースペースのレイアウト（PAPER_LAYOUT_NAME）を作り、ページ設定と
+        ビューポートを setup（extract_paper_setup() の結果）から写して、そのレイアウトを返す。
+
+        ビューポートは VIEWPORT_LAYER_NAME のレイヤー（表示 ON・印刷しない）に置く。
+        差分DXFのモデル空間は新図面と同じ座標なので、新図面のビューポートをそのまま写せば
+        差分の図形が紙の上の配置・縮尺で映る。
+        """
+        layout = new_doc.layouts.new(PAPER_LAYOUT_NAME)
+        page = setup.get('page', {})
+        if 'paper_width' in page and 'paper_height' in page:
+            layout.page_setup(
+                size=(page['paper_width'], page['paper_height']),
+                margins=(page.get('top_margin', 0.0), page.get('right_margin', 0.0),
+                         page.get('bottom_margin', 0.0), page.get('left_margin', 0.0)),
+                units='mm',
+                offset=(page.get('plot_origin_x_offset', 0.0), page.get('plot_origin_y_offset', 0.0)))
+        for name in ('limmin', 'limmax'):
+            if name in page:
+                layout.dxf_layout.dxf.set(name, page[name])
+
+        viewports = setup.get('viewports', [])
+        if viewports or VIEWPORT_LAYER_NAME in new_doc.layers:
+            # ezdxf がレイアウトを作るときに同名のレイヤーを作ることがあるので、既にあっても
+            # 「表示 ON・印刷しない」にそろえる
+            if VIEWPORT_LAYER_NAME in new_doc.layers:
+                viewport_layer = new_doc.layers.get(VIEWPORT_LAYER_NAME)
+            else:
+                viewport_layer = new_doc.layers.add(VIEWPORT_LAYER_NAME)
+            viewport_layer.dxf.plot = 0
+            viewport_layer.on()
+        for item in viewports:
+            viewport = layout.add_viewport(
+                center=item['center'], size=(item['width'], item['height']),
+                view_center_point=item['view_center_point'], view_height=item['view_height'],
+                dxfattribs={'layer': VIEWPORT_LAYER_NAME})
+            for name in VIEWPORT_EXTRA_ATTRIBUTES:
+                if name in item:
+                    viewport.dxf.set(name, item[name])
+        return layout
+
     def create_diff_dxf(self, entities_old: Dict, entities_new: Dict,
                         deleted_hashes: Set[str], added_hashes: Set[str],
                         common_hashes: Set[str], output_file: str,
                         linetype_patterns_old: Optional[Dict[str, Tuple[List[float], str]]] = None,
                         linetype_patterns_new: Optional[Dict[str, Tuple[List[float], str]]] = None,
                         unchanged_offset_old_hashes: Optional[Set[str]] = None,
-                        unchanged_offset_new_hashes: Optional[Set[str]] = None):
+                        unchanged_offset_new_hashes: Optional[Set[str]] = None,
+                        paper: Optional[Dict[str, Any]] = None):
         """差分DXFファイルを作成（5レイヤー構成: ADDED / DELETED / UNCHANGED /
         UNCHANGED_OFFSET_OLD / UNCHANGED_OFFSET_NEW）
 
@@ -1414,6 +1540,13 @@ class OutputGenerator:
                 構造上重ならないのに対し、OLD側は「未一致NEW要素を平行移動した先」が
                 common なOLD要素の位置と偶然一致することがあるため）。
             unchanged_offset_new_hashes: オフセット一致したNEW側ハッシュ集合（file NEW座標で描画）。
+            paper: ペーパースペース（ICADSX Layout）の比較結果。None なら出力にペーパースペースを
+                作らない（旧図面・新図面のどちらにも無いとき）。dict のキー:
+                'entities_old'・'entities_new'（空間ごとの署名→エンティティの辞書）、
+                'deleted'・'added'・'common'（署名の集合）、
+                'setup'（extract_paper_setup() の結果。新図面にあれば新図面の、無ければ旧図面の）。
+                ペーパースペースの図形も DELETED/ADDED/UNCHANGED の同じレイヤー（BYLAYER）に書き、
+                ページ設定とビューポートは setup から写す。
         """
         try:
             # R2018以降でより良いUnicode対応
@@ -1438,12 +1571,14 @@ class OutputGenerator:
                 if diff_type == 'UNCHANGED_OFFSET_OLD':
                     layer.off()
 
-            def _write(hashes, entities_source, layer_name, source_linetypes=None):
-                """指定ハッシュ集合のエンティティを layer_name に描画する（色は BYLAYER）。"""
+            def _write(hashes, entities_source, layer_name, source_linetypes=None, target=None):
+                """指定ハッシュ集合のエンティティを layer_name に描画する（色は BYLAYER）。
+                target は書き込み先のレイアウト（省略はモデル空間）。"""
+                target = msp if target is None else target
                 for entity_hash in hashes:
                     if entity_hash in entities_source:
                         for location, virtual_entity in entities_source[entity_hash]:
-                            self.create_entity_from_absolute(virtual_entity['absolute_entity'], msp, layer_name,
+                            self.create_entity_from_absolute(virtual_entity['absolute_entity'], target, layer_name,
                                                               source_linetypes=source_linetypes)
                             break  # 最初のインスタンスのみ
 
@@ -1474,6 +1609,20 @@ class OutputGenerator:
                 _write(unchanged_offset_new_hashes, entities_new,
                        self.layer_config.get_layer_name('UNCHANGED_OFFSET_NEW'),
                        source_linetypes=linetype_patterns_new)
+
+            # ペーパースペース（ICADSX Layout）: モデル空間とは別に比べた結果を、同じレイヤー
+            # （BYLAYER）に書く。オフセット補正はしないので UNCHANGED_OFFSET 系は無い
+            if paper is not None:
+                paper_layout = self._create_paper_layout(new_doc, paper['setup'])
+                _write(paper['deleted'], paper['entities_old'],
+                       self.layer_config.get_layer_name('DELETED'),
+                       source_linetypes=linetype_patterns_old, target=paper_layout)
+                _write(paper['added'], paper['entities_new'],
+                       self.layer_config.get_layer_name('ADDED'),
+                       source_linetypes=linetype_patterns_new, target=paper_layout)
+                _write(paper['common'], paper['entities_old'],
+                       self.layer_config.get_layer_name('UNCHANGED'),
+                       source_linetypes=linetype_patterns_old, target=paper_layout)
 
             # DXFファイルを保存（UTF-8エンコーディングで日本語テキストを保持）
             new_doc.saveas(output_file)
@@ -1625,23 +1774,37 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
         output_generator = OutputGenerator(transformer, layer_config, debug=False)
 
         def _load_entities(file_path, doc_label, expander):
+            """モデル空間の4要素に加えて、ペーパースペース（ICADSX Layout）の
+            (署名→エンティティの辞書, ページ設定とビューポート) を返す（6要素。
+            ペーパースペースが無ければ最後の2つは None）。"""
             doc = ezdxf.readfile(file_path)
             result = diff_analyzer.extract_entities_from_doc(doc, doc_label, expander)
+            paper_layout = get_paper_layout(doc)
+            if paper_layout is not None:
+                paper_entities = diff_analyzer.extract_entities_from_doc(
+                    doc, doc_label, expander, layout=paper_layout)[0]
+                paper_setup = extract_paper_setup(paper_layout)
+            else:
+                paper_entities, paper_setup = None, None
             del doc
-            return result
+            return result + (paper_entities, paper_setup)
 
         # エンティティ抽出（OLD・NEWとも生の座標で展開。和集合型のため
         # pair_cache のキーも両者とも (file_path, None) で揃える）
         # pair_cache がある場合、バッチ内で同じファイルが他のペアにも登場するなら
         # 読み込み・展開済みの結果を再利用する（再利用がないファイルはキャッシュしない）
         if pair_cache is not None:
-            entities_old, data_old, locations_old, linetypes_old = pair_cache.get_or_compute(
+            (entities_old, data_old, locations_old, linetypes_old,
+             paper_entities_old, paper_setup_old) = pair_cache.get_or_compute(
                 (file_old, None), lambda: _load_entities(file_old, "OLD", expander_old))
-            entities_new, data_new, locations_new, linetypes_new = pair_cache.get_or_compute(
+            (entities_new, data_new, locations_new, linetypes_new,
+             paper_entities_new, paper_setup_new) = pair_cache.get_or_compute(
                 (file_new, None), lambda: _load_entities(file_new, "NEW", expander_new))
         else:
-            entities_old, data_old, locations_old, linetypes_old = _load_entities(file_old, "OLD", expander_old)
-            entities_new, data_new, locations_new, linetypes_new = _load_entities(file_new, "NEW", expander_new)
+            (entities_old, data_old, locations_old, linetypes_old,
+             paper_entities_old, paper_setup_old) = _load_entities(file_old, "OLD", expander_old)
+            (entities_new, data_new, locations_new, linetypes_new,
+             paper_entities_new, paper_setup_new) = _load_entities(file_new, "NEW", expander_new)
 
         # 差分計算（第1パス: オフセット無しでの完全一致）
         hashes_old = set(entities_old.keys())
@@ -1713,10 +1876,34 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
         # 除外しないと UNCHANGED と UNCHANGED_OFFSET_OLD に同じ図形が二重に描かれる。
         unchanged_offset_old_hashes = matched_old_hashes_by_offset - common_hashes
 
-        # エンティティ数を計算
-        deleted_count = len(deleted_hashes)
-        added_count = len(added_hashes)
-        unchanged_count = len(common_hashes)
+        # ペーパースペース（ICADSX Layout）はモデル空間とは別に突き合わせる（署名の辞書を空間ごとに
+        # 分けるので、モデル空間の図形と一致と判定されることは無い）。オフセット補正はしない。
+        # 旧・新のどちらにも無ければ paper=None で、出力・件数は従来と同じ
+        paper = None
+        paper_deleted_count = paper_added_count = paper_unchanged_count = 0
+        if paper_entities_old is not None or paper_entities_new is not None:
+            paper_old = paper_entities_old or {}
+            paper_new = paper_entities_new or {}
+            paper_hashes_old = set(paper_old.keys())
+            paper_hashes_new = set(paper_new.keys())
+            paper_common = paper_hashes_old & paper_hashes_new
+            paper_deleted = paper_hashes_old - paper_hashes_new
+            paper_added = paper_hashes_new - paper_hashes_old
+            paper_deleted_count = len(paper_deleted)
+            paper_added_count = len(paper_added)
+            paper_unchanged_count = len(paper_common)
+            paper = {
+                'entities_old': paper_old, 'entities_new': paper_new,
+                'deleted': paper_deleted, 'added': paper_added, 'common': paper_common,
+                # ページ設定・ビューポートは新図面にあれば新図面から、無ければ旧図面から
+                'setup': paper_setup_new if paper_setup_new is not None else paper_setup_old,
+            }
+
+        # エンティティ数を計算（ペーパースペースの件数は今の列に合算する。
+        # オフセット系の件数にはペーパースペースを含めない）
+        deleted_count = len(deleted_hashes) + paper_deleted_count
+        added_count = len(added_hashes) + paper_added_count
+        unchanged_count = len(common_hashes) + paper_unchanged_count
         unchanged_offset_count = len(offset_matched_new_hashes)  # UNCHANGED_OFFSET_NEW件数
         unchanged_offset_old_count = len(unchanged_offset_old_hashes)  # UNCHANGED_OFFSET_OLD件数
         diff_count = deleted_count + added_count
@@ -1741,7 +1928,8 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
             entities_old, entities_new, deleted_hashes, added_hashes, common_hashes, output_file,
             linetype_patterns_old=linetypes_old, linetype_patterns_new=linetypes_new,
             unchanged_offset_old_hashes=unchanged_offset_old_hashes,
-            unchanged_offset_new_hashes=offset_matched_new_hashes)
+            unchanged_offset_new_hashes=offset_matched_new_hashes,
+            paper=paper)
 
         # メモリ解放: ローカル変数を削除
         # entities_old/entities_new 等が pair_cache 内でまだ別ペアから参照される場合、
@@ -1759,6 +1947,9 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
         del offset_matched_new_hashes
         del matched_old_hashes_by_offset
         del unchanged_offset_old_hashes
+        del paper
+        del paper_entities_old
+        del paper_entities_new
         # ガベージコレクションを実行
         gc.collect()
 
@@ -1797,9 +1988,17 @@ def count_entities_in_dxf_file(file_path: str, tolerance: float = 0.05,
 
         doc = ezdxf.readfile(file_path)
         entities, _, _, _ = diff_analyzer.extract_entities_from_doc(doc, "OLD", expander)
+        count = len(entities)
+        # ペーパースペース（ICADSX Layout）の図形も数える（compare_dxf_files_and_generate_dxf() と
+        # generate_all_added_dxf() の件数の定義をそろえるため）
+        paper_layout = get_paper_layout(doc)
+        if paper_layout is not None:
+            paper_entities, _, _, _ = diff_analyzer.extract_entities_from_doc(
+                doc, "OLD", expander, layout=paper_layout)
+            count += len(paper_entities)
+            del paper_entities
         del doc
 
-        count = len(entities)
         del entities
         gc.collect()
         return count
@@ -1822,6 +2021,8 @@ def generate_all_added_dxf(file_path: str, output_file: str, tolerance: float = 
 
     完全新規図面（流用元の参照を持たない図面）を差分DXFと同じ見た目
     （常設3レイヤー: DELETED/ADDED/UNCHANGED）で出力するために使う。
+    図面がペーパースペース「ICADSX Layout」を持つときは、差分DXFと同じようにその図形も
+    ADDED に入れ、同名のレイアウト（ページ設定・ビューポートつき）を出力する。
     比較対象が無いためオフセット補正の余地はなく、UNCHANGED_OFFSET系の
     2レイヤーは作られない（create_diff_dxf()の既定どおり）。
     DELETED・UNCHANGED レイヤーは定義のみ行い中身は空になる。
@@ -1857,14 +2058,29 @@ def generate_all_added_dxf(file_path: str, output_file: str, tolerance: float = 
 
         doc = ezdxf.readfile(file_path)
         entities, _, _, linetypes = diff_analyzer.extract_entities_from_doc(doc, "NEW", expander)
-        del doc
 
         added_hashes = set(entities.keys())
         count = len(added_hashes)
 
+        # ペーパースペース（ICADSX Layout）があれば、その図形も全部 ADDED として出す
+        # （ページ設定・ビューポートはこの図面から。件数は count_entities_in_dxf_file() と同じ）
+        paper = None
+        paper_layout = get_paper_layout(doc)
+        if paper_layout is not None:
+            paper_entities, _, _, _ = diff_analyzer.extract_entities_from_doc(
+                doc, "NEW", expander, layout=paper_layout)
+            paper_added = set(paper_entities.keys())
+            count += len(paper_added)
+            paper = {
+                'entities_old': {}, 'entities_new': paper_entities,
+                'deleted': set(), 'added': paper_added, 'common': set(),
+                'setup': extract_paper_setup(paper_layout),
+            }
+        del doc
+
         success = output_generator.create_diff_dxf(
             {}, entities, set(), added_hashes, set(), output_file,
-            linetype_patterns_old=None, linetype_patterns_new=linetypes)
+            linetype_patterns_old=None, linetype_patterns_new=linetypes, paper=paper)
 
         del entities
         del added_hashes
