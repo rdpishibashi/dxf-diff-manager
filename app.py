@@ -36,7 +36,8 @@ from model.master_ledger import (
 from model.clock import now_jst
 from model.diff_export import create_diff_zip, DIFF_LABELS_FILENAME
 from model.offset_detector import OffsetDetectionConfig
-from model.dxf_preview import AUTO_LAYOUT, render_layers_svg, render_drawing_svg, build_viewer_html
+from model.dxf_preview import (AUTO_LAYOUT, SPACE_LABELS, SPACE_PAPER_LABEL, SPACE_PAPER_NOTE, SPACE_WIDGET_LABEL,
+                               build_viewer_html, layout_for_space, render_drawing_svg, render_layers_svg)
 from model.pdf_preview import render_pdf_svg, build_pdf_viewer_html, DEFAULT_MAX_PAGES
 from model.reference_drawings import detect_drawing_format, build_download_zip
 from model import designator_master
@@ -120,14 +121,16 @@ PREVIEW_RENDER_SPINNER_TEXT = "図面を描画しています…（大きな図�
 
 
 @st.cache_data(show_spinner=PREVIEW_RENDER_SPINNER_TEXT, max_entries=20)
-def render_circuit_preview_html(dxf_data: bytes):
-    """差分DXFのバイト列からブラウザ内プレビュー用HTMLを生成する（DXFバイト列をキーにキャッシュ）。
+def render_circuit_preview_html(dxf_data: bytes, space: str = SPACE_PAPER_LABEL):
+    """差分DXFのバイト列からブラウザ内プレビュー用HTMLを生成する（DXFバイト列と表示する空間をキーにキャッシュ）。
 
-    戻り値: (html, 日本語フォントがあるか, 描画対象が空か)
+    space は「用紙（ICADSX Layout）」か「モデル」（`dxf_preview.SPACE_LABELS`）。用紙は、差分DXFがペーパースペース
+    「ICADSX Layout」を持つときだけ描かれる（持たなければモデル空間）。
+    戻り値: (html, 日本語フォントがあるか, 描画対象が空か, 差分DXFがペーパースペースを持つか, 描いたレイアウト名〈モデル空間は None〉)
     """
-    result = render_layers_svg(dxf_data)
+    result = render_layers_svg(dxf_data, layout_name=layout_for_space(space))
     return (build_viewer_html(result, height_px=CIRCUIT_PREVIEW_HEIGHT_PX),
-            result.cjk_font is not None, result.empty)
+            result.cjk_font is not None, result.empty, result.has_paper_layout, result.layout_name)
 
 
 # 件数を絞る理由: PDF は1ページ約1MBで、20ページなら1件約20MB。切り替えて見ている図面だけを残す（メモリ節約）
@@ -1839,10 +1842,20 @@ def render_step3_diff(complete_pairs):
                                 continue
                             position, refs, selected = render_other_drawing_controls(out_name)
                             circuit = None
+                            # 表示する空間（用紙／モデル）。ペーパースペース「ICADSX Layout」を持つ差分DXFだけに切替を出す。既定は用紙。
+                            # 選択は session_state から先に読む（ウィジェットはこの下で作る）。キーは `circuit_preview_` で始め、
+                            # 「新しい差分抽出を開始」で消える
+                            space_key = f"circuit_preview_space_{out_name}"
                             try:
-                                circuit = render_circuit_preview_html(dxf_data)
+                                circuit_full = render_circuit_preview_html(
+                                    dxf_data, st.session_state.get(space_key, SPACE_PAPER_LABEL))
+                                circuit = circuit_full[:3]  # show_preview_html は「他図面の表示」と共用（先頭3つだけ渡す）
                             except Exception as e:
                                 st.warning(f"プレビューを表示できませんでした: {e}")
+                            if circuit is not None and circuit_full[3]:
+                                st.radio(SPACE_WIDGET_LABEL, SPACE_LABELS, horizontal=True, key=space_key)
+                                if circuit_full[4]:
+                                    st.caption(SPACE_PAPER_NOTE)
                             # 右・左: 選ばれた1枚だけ。下: 全部を縦に並べる
                             # トグル OFF（position が None）のときは他図面を描かない
                             shown = [] if position is None else (
