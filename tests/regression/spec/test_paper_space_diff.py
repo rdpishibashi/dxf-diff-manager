@@ -197,7 +197,7 @@ def test_output_layout_copies_page_setup_and_viewports_from_new_drawing():
             assert (round(viewport.dxf.view_target_point.x, 2), round(viewport.dxf.view_target_point.y, 2)) == target
             assert viewport.dxf.status == status
             assert viewport.dxf.layer == 'VIEWPORTS'
-        # VIEWPORTS レイヤーは表示 ON・印刷しない（OFF だと ezdxf／DXF-viewer がビューポートの中身を描かない）
+        # VIEWPORTS レイヤーは元図面に合わせて表示 ON・印刷しない（ezdxf 1.4.5 の draw_layout では画層の ON/OFF は描画に効かない: test_paper_space_preview.py）
         layer = doc.layers.get('VIEWPORTS')
         assert layer.dxf.plot == 0
         assert layer.is_on()
