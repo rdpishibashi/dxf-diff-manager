@@ -14,7 +14,9 @@
 1. 未一致のOLD・NEWエンティティそれぞれについて、アンカー座標を原点へ移した状態の
    署名（＝位置に依存しない「形状キー」）を作る
 2. 同じ形状キーを持つOLD×NEWの全ペアについて、アンカー座標の差分（＝移動量）を
-   オフセット候補として得票させる
+   オフセット候補として得票させる。得票は許容誤差の格子（マス）で数えるが、候補の
+   補正値は「そのマスに入った実際の差分の中央値」にする（2026-12-17。格子の値のままだと
+   本当のずれが格子に乗らないとき〈例: 45.07 → 45.05〉、丸めの境目をまたぐ図形が一致しない）
 3. 得票上位の候補について、実際に一致する図形の集合を求める
 4. 一致件数の多い候補から貪欲に採用する。採用条件は次の**どちらか**を満たすこと:
    - ① 一致件数がしきい値以上 かつ 一致した図形の形状の種類数がしきい値以上
@@ -33,6 +35,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from collections import defaultdict
 import math
+import statistics
 
 # アンカー座標として使う座標属性（この順に最初に見つかったものを使う）。
 # compare_dxf.py の SignatureGenerator.create_absolute_entity_signature() が
@@ -133,8 +136,14 @@ def _build_shape_index(hashes: Set[str], entities: Dict, translate_fn: Callable,
 def _vote_candidate_offsets(idx_old: Dict[str, List[Tuple[float, float]]],
                              idx_new: Dict[str, List[Tuple[float, float]]],
                              tolerance: float, max_instances_per_shape: int) -> Dict[Tuple[float, float], int]:
-    """同一形状キーのOLD×NEWペアからオフセット候補を得票させる"""
-    votes: Dict[Tuple[float, float], int] = defaultdict(int)
+    """同一形状キーのOLD×NEWペアからオフセット候補を得票させる。
+
+    得票は差分を tolerance の格子に丸めた「マス」で数える。候補として返す補正値は、
+    マスの値そのものではなく、そのマスに入った丸める前の差分の中央値
+    （中央値は並べ替えて取るので走査順に依らず決定的。平均は偶然のペアに引っぱられる）。
+    精密化後の値が同じになったマスの票は足し合わせる。
+    """
+    cells: Dict[Tuple[float, float], List[Tuple[float, float]]] = defaultdict(list)
     half_tol = tolerance / 2
     for shape_key, new_anchors in idx_new.items():
         old_anchors = idx_old.get(shape_key)
@@ -145,11 +154,19 @@ def _vote_candidate_offsets(idx_old: Dict[str, List[Tuple[float, float]]],
             continue
         for na in new_anchors:
             for oa in old_anchors:
-                dx = round((oa[0] - na[0]) / tolerance) * tolerance
-                dy = round((oa[1] - na[1]) / tolerance) * tolerance
+                raw_dx = oa[0] - na[0]
+                raw_dy = oa[1] - na[1]
+                dx = round(raw_dx / tolerance) * tolerance
+                dy = round(raw_dy / tolerance) * tolerance
                 if abs(dx) < half_tol and abs(dy) < half_tol:
                     continue  # ゼロ近傍（＝実質オフセットなし）は候補にしない
-                votes[(round(dx, 6), round(dy, 6))] += 1
+                cells[(round(dx, 6), round(dy, 6))].append((raw_dx, raw_dy))
+
+    votes: Dict[Tuple[float, float], int] = defaultdict(int)
+    for deltas in cells.values():
+        refined = (round(statistics.median(d[0] for d in deltas), 6),
+                   round(statistics.median(d[1] for d in deltas), 6))
+        votes[refined] += len(deltas)
     return votes
 
 

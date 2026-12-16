@@ -47,7 +47,8 @@ HATCH_FLATTEN_DISTANCE = 0.05
 # DXF-viewer の `_initial_layout_name()` と同じ値。dxf_preview は重い依存を持つので import しない）。
 PAPER_LAYOUT_NAME = "ICADSX Layout"
 # 差分DXFに写すビューポートのレイヤー名（元の図面と同じ。表示 ON・印刷しない）。
-# ⚠️ OFF にしてはいけない（ezdxf はレイヤーが OFF のビューポートの中身を描かない）
+# 元図面に合わせて ON・印刷なしにする。ezdxf 1.4.5 の描画（Frontend.draw_layout）では画層の ON/OFF は VIEWPORT の中身に効かない
+# （tests/regression/spec/test_paper_space_preview.py が固定）が、DXF-viewer など他の描画経路は未確認なので OFF にしない
 VIEWPORT_LAYER_NAME = "VIEWPORTS"
 # ビューポートの写す属性のうち、add_viewport() の引数にならないもの（dxf.set() で写す）。
 # ICADSX のビューポートは view_center_point が (0,0) で、どこを映すかを view_target_point で持つ
@@ -812,7 +813,11 @@ class SignatureGenerator:
                     position = attrs[pos_attr]
                     break
             
-            if position:
+            line_points = self._canonical_line_points(entity_type, attrs)
+            if line_points is not None:
+                # LINE は端点の順に依らない（向きだけ逆の線は同じ図形）。位置は小さい方の端点
+                signature_parts.append(f"pos_{line_points[0]}")
+            elif position:
                 normalized_pos = self.transformer.normalize_coordinate_with_context(position, entity_type)
                 signature_parts.append(f"pos_{normalized_pos}")
             
@@ -856,6 +861,18 @@ class SignatureGenerator:
                 logger.debug(f"Error creating signature: {e}")
             return f"{entity_type}_error_{id(absolute_entity)}"
     
+    def _canonical_line_points(self, entity_type: str, attrs: Dict):
+        """LINE の端点を正規化し、小さい方を先にした (p, q) を返す（LINE 以外・端点が無いときは None）。
+
+        始点・終点を入れ替えただけの線を同じ署名にするため（2026-12-17。補正値で一致するはずの線が
+        向きだけ逆で外れていた）。始点 ≤ 終点の線は、署名の文字列が従来と完全に同じになる。
+        """
+        if entity_type != 'LINE' or 'start' not in attrs or 'end' not in attrs:
+            return None
+        start = self.transformer.normalize_coordinate_with_context(attrs['start'], entity_type)
+        end = self.transformer.normalize_coordinate_with_context(attrs['end'], entity_type)
+        return (start, end) if start <= end else (end, start)
+
     def _add_important_attributes(self, signature_parts: List, attrs: Dict,
                                 entity_type: str, absolute_entity: Dict):
         """重要な属性を署名に追加"""
@@ -889,8 +906,7 @@ class SignatureGenerator:
     def _add_geometry_details(self, signature_parts: List, entity_type: str, attrs: Dict):
         """ジオメトリ詳細を署名に追加"""
         if entity_type == 'LINE' and 'start' in attrs and 'end' in attrs:
-            start = self.transformer.normalize_coordinate_with_context(attrs['start'], entity_type)
-            end = self.transformer.normalize_coordinate_with_context(attrs['end'], entity_type)
+            start, end = self._canonical_line_points(entity_type, attrs)
             signature_parts.append(f"line_{start}_{end}")
         
         elif entity_type == 'CIRCLE' and 'center' in attrs and 'radius' in attrs:
