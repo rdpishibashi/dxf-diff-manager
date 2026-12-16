@@ -965,13 +965,51 @@ class SignatureGenerator:
             signature_parts.append(f"spline_{attrs.get('degree')}_{normalized}")
 
         elif entity_type == 'HATCH':
+            # 境界は「外接四角形（左下・右上）＋点集合の凸包の面積」で表す（2026-12-17）。
+            # 境界の点数・点の順・つなぎ方（同じ点を余分に通る、自己交差する）が違うだけのハッチを同じ図形にするため。
+            # 境界の多角形そのものの面積は、つなぎ方が違うと変わるので使わない。境界の順にも依らない
             paths = attrs.get(HATCH_PATHS_ATTRIBUTE) or []
-            normalized_paths = [
-                [self.transformer.normalize_coordinate_with_context((p[0], p[1]), entity_type)
-                 for p in points[:5]] + [len(points)]
-                for points in paths]
+            normalize = self.transformer.normalize_coordinate_with_context
+            shapes = []
+            for points in paths:
+                xy = [(float(p[0]), float(p[1])) for p in points]
+                if not xy:
+                    continue
+                lower_left = normalize((min(x for x, _ in xy), min(y for _, y in xy)), entity_type)
+                upper_right = normalize((max(x for x, _ in xy), max(y for _, y in xy)), entity_type)
+                shapes.append((lower_left, upper_right, round(_convex_hull_area(xy), 1)))
+            shapes.sort()
             fill = 'solid' if attrs.get('solid_fill') else attrs.get('pattern_name')
-            signature_parts.append(f"hatch_{fill}_{normalized_paths}")
+            signature_parts.append(f"hatch_{fill}_{shapes}")
+
+
+def _convex_hull_area(points: List[Tuple[float, float]]) -> float:
+    """点集合の凸包の面積を返す（Andrew の monotone chain。点が3つ未満・一直線上なら 0.0）。
+
+    ハッチ境界の署名に使う。点の順・重複・つなぎ方に依らず、平行移動しても値は変わらない。
+    """
+    unique = sorted(set(points))
+    if len(unique) < 3:
+        return 0.0
+
+    def cross(o, a, b):
+        return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
+
+    lower: List[Tuple[float, float]] = []
+    for point in unique:
+        while len(lower) >= 2 and cross(lower[-2], lower[-1], point) <= 0:
+            lower.pop()
+        lower.append(point)
+    upper: List[Tuple[float, float]] = []
+    for point in reversed(unique):
+        while len(upper) >= 2 and cross(upper[-2], upper[-1], point) <= 0:
+            upper.pop()
+        upper.append(point)
+    hull = lower[:-1] + upper[:-1]
+    area = 0.0
+    for (x1, y1), (x2, y2) in zip(hull, hull[1:] + hull[:1]):
+        area += x1 * y2 - x2 * y1
+    return abs(area) / 2
 
 
 def extract_linetype_patterns(doc) -> Dict[str, Tuple[List[float], str]]:
