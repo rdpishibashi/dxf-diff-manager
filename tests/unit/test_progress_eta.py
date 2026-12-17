@@ -69,9 +69,9 @@ def test_stage_keys_match_compare_dxf():
 # ---- 最悪の場合の上限 ----
 
 @pytest.mark.parametrize("old_mb,new_mb,measured,expected", [
-    (17.77, 17.70, 101, 565),    # ユーザーの EE6313-392-01F→EE7380-392-01A（実測 101 秒）
-    (1.96, 18.46, 441, 573),     # 入れ替えた組（中身がまったく違う場合の実測 441 秒）
-    (18.46, 1.96, 46.5, 78),     # EE6868-500-01C→EE6666-610-05A（実測 46.5 秒）
+    (17.77, 17.70, 39.9, 226),   # ユーザーの EE6313-392-01F→EE7380-392-01A（実測 39.9 秒）
+    (1.96, 18.46, 175.1, 226),   # 入れ替えた組（中身がまったく違う場合の実測 175.1 秒）
+    (18.46, 1.96, 20.8, 35),     # EE6868-500-01C→EE6666-610-05A（実測 20.8 秒）
 ])
 def test_worst_case_upper_bound_covers_measured_time(old_mb, new_mb, measured, expected):
     upper = worst_case_seconds(_pair(old_mb=old_mb, new_mb=new_mb))
@@ -81,19 +81,19 @@ def test_worst_case_upper_bound_covers_measured_time(old_mb, new_mb, measured, e
 
 def test_worst_case_without_offset_detection_has_no_detect_term():
     item = _pair(offset=False)
-    assert worst_case_seconds(item) == pytest.approx(0.95 * 35.47, abs=0.1)
+    assert worst_case_seconds(item) == pytest.approx(0.58 * 35.47, abs=0.1)
 
 
 def test_worst_case_scales_with_max_candidates():
     half = worst_case_seconds(_pair(candidates=100))
     full = worst_case_seconds(_pair(candidates=200))
-    base = 0.95 * 35.47
+    base = 0.58 * 35.47
     assert (half - base) == pytest.approx((full - base) / 2, rel=1e-6)
 
 
 def test_worst_case_new_only_has_base_term_only():
     item = EtaItem('X', 0, int(10 * MB), offset_detection=True, kind=progress_eta.KIND_NEW_ONLY)
-    assert worst_case_seconds(item) == pytest.approx(9.5)
+    assert worst_case_seconds(item) == pytest.approx(5.8)
 
 
 def test_worst_case_scales_with_speed():
@@ -133,7 +133,7 @@ def test_first_message_is_upper_bound_with_note():
     tracker.begin_item(0)
     tracker.stage(STAGE_LABELS_KEY)
     assert messages[-1] == ("EE7380-392-01A vs EE6313-392-01F: ラベルを比較中\n"
-                            "残り 長くても約9分30秒（処理が進むと詳しい残り時間を出します）")
+                            "残り 長くても約4分（処理が進むと詳しい残り時間を出します）")
 
 
 def test_upper_bound_counts_down_with_elapsed_time():
@@ -144,12 +144,12 @@ def test_upper_bound_counts_down_with_elapsed_time():
     tracker.stage(STAGE_LOAD_NEW)
     current, total, is_upper = tracker.remaining()
     assert is_upper
-    assert current == pytest.approx(565 - 100, abs=1.5)
+    assert current == pytest.approx(226 - 100, abs=1.5)
     assert total == pytest.approx(current)
 
 
 def test_elapsed_beyond_upper_bound_says_calculating():
-    tracker, clock, messages = _tracker([_pair(old_mb=1, new_mb=1, offset=False)])   # 上限 1.9 秒
+    tracker, clock, messages = _tracker([_pair(old_mb=1, new_mb=1, offset=False)])   # 上限 1.2 秒
     tracker.begin_item(0)
     tracker.stage(STAGE_LOAD_OLD)
     clock.advance(30)

@@ -27,11 +27,11 @@ from typing import Callable, List, Optional, Tuple
 
 logger = logging.getLogger(__name__)
 
-# ---- 係数（この PC の実測の最大値 × 1.3。引き継ぎ書 6.4） ----
+# ---- 係数（この PC〈Apple M4〉の実測の最大値 × 1.3。測り方は docs/eta_investigation_20261217/eta_check.py） ----
 # 検出以外（ラベル比較＋読込＋展開＋出力）の秒/MB（OLD+NEW の合計）
-WORST_BASE_SEC_PER_MB = 0.95
+WORST_BASE_SEC_PER_MB = 0.58
 # 補正の検出の秒/MB（NEW）。未一致が NEW の全部のとき・候補数 200 のときの値。max_candidates/200 倍する
-WORST_DETECT_SEC_PER_MB_NEW = 30.0
+WORST_DETECT_SEC_PER_MB_NEW = 11.6
 # 出力（DM は ZIP への書き込みを含む）の秒/MB（OLD+NEW の合計）
 OUTPUT_SEC_PER_MB = 0.25
 # 検出の候補数の基準（WORST_DETECT_SEC_PER_MB_NEW を測ったときの max_candidates）
