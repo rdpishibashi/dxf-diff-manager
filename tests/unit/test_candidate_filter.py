@@ -84,7 +84,7 @@ def test_render_candidate_pills_in_app():
 def test_preview_reads_sheet_without_exceldfile_parse_deprecation(recwarn):
     """プレビューで使う読み込み（`pd.read_excel(ExcelFile, sheet_name=...)`）が、pandas 3 の
     `ExcelFile.parse is deprecated`（Pandas4Warning）を出さない（2026-11-06、画面の警告で発覚）。
-    `app.py` が `.parse(` を使っていないことも見る。"""
+    `view/output_preview.py`（diff_labels.xlsx プレビューの実装）が `.parse(` を使っていないことも見る。"""
     import io
     from pathlib import Path
 
@@ -99,4 +99,4 @@ def test_preview_reads_sheet_without_exceldfile_parse_deprecation(recwarn):
 
     assert list(df['機器符号候補']) == ['CAN']
     assert not [w for w in recwarn if 'parse' in str(w.message)]
-    assert '.parse(' not in (Path(_ROOT) / 'app.py').read_text(encoding='utf-8')
+    assert '.parse(' not in (Path(_ROOT) / 'view' / 'output_preview.py').read_text(encoding='utf-8')
