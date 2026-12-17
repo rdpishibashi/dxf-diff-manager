@@ -46,14 +46,18 @@ def _is_extra_label_source(entity) -> bool:
     return entity['dxftype'] == 'ATTRIB' and bool(info.get('is_insert_attrib'))
 
 
-def extract_extra_labels(dxf_file: str) -> List[Tuple[str, float, float]]:
+def extract_extra_labels(dxf_file: str, doc=None) -> List[Tuple[str, float, float]]:
     """寸法値と属性値を `(テキスト, X, Y)` のリストで返す（`extract_labels(include_coordinates=True)` と同じ形）。
 
     座標は図面の絶対座標。該当する図形が無い図面、読み込めない図面は空リスト（例外にしない。
     ラベル抽出本体のエラーは `extract_labels()` 側が報告する）。
+
+    `doc`（`ezdxf` の `Drawing`）を渡すと `dxf_file` を読み直さずその文書を使う（同じファイルを何度も
+    読まないため。**読み取りのみ**で書き換えない）。`doc=None` なら従来どおり `dxf_file` を読む。
     """
     try:
-        doc = ezdxf.readfile(dxf_file)
+        if doc is None:
+            doc = ezdxf.readfile(dxf_file)
         if not _has_extra_source(doc):
             return []
         expander = EntityExpander(CoordinateTransformer(ToleranceConfig(0.05)))

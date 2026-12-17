@@ -115,25 +115,71 @@ class ToleranceConfig:
             return self.coordinate_tolerance
 
 
+def _normalize_decimal(value: float, tolerance: float) -> float:
+    """座標を許容誤差の格子に丸める（Decimal の計算。丸めの**正**で、遅い）。
+
+    `CoordinateTransformer.normalize_coordinate_precise()` の速い計算が迷うときの行き先であり、
+    速い計算の一致を確かめるテスト（`tests/unit/test_normalize_coordinate.py`）の基準でもある。
+    """
+    if tolerance <= 0:
+        return value
+
+    try:
+        decimal_value = Decimal(str(value))
+        decimal_tolerance = Decimal(str(tolerance))
+        normalized = (decimal_value / decimal_tolerance).quantize(Decimal('1')) * decimal_tolerance
+        return float(normalized)
+    except Exception:
+        return round(value / tolerance) * tolerance
+
+
+# 丸めの速い計算が float の割り算の結果を信用する範囲。四捨五入の境目（小数部が 0.5）からこれ以内、
+# または |value / tolerance| がこれを超えるときは _normalize_decimal に任せる。
+# float の割り算の誤差（相対 1e-16 程度。座標 ±6万・許容誤差 0.0017 でも絶対 1e-8 程度）より十分大きい。
+_NORMALIZE_HALF_MARGIN = 1e-6
+_NORMALIZE_MAX_QUOTIENT = 1e12
+
+# 許容誤差 → (10進の仮数, 指数)。float(f"{n * 仮数}e{指数}") が float(Decimal(n) * Decimal(str(tolerance))) と同じ値になる。
+_tolerance_decimal_parts: Dict[float, Tuple[int, int]] = {}
+
+
 class CoordinateTransformer:
     """座標変換専用クラス"""
-    
+
     def __init__(self, tolerance_config: ToleranceConfig, debug: bool = False):
         self.tolerance_config = tolerance_config
         self.debug = debug
-        
+
     def normalize_coordinate_precise(self, value: float, tolerance: float) -> float:
-        """高精度座標正規化"""
+        """高精度座標正規化（`_normalize_decimal` と repr まで同じ値を返す高速版）。
+
+        大半の値は float の割り算で格子の番号 n を決め、許容誤差の10進表現との整数の積から結果を作る。
+        四捨五入の境目に近い値・巨大な値・数値でない値は `_normalize_decimal` に任せる。
+        """
         if tolerance <= 0:
             return value
-        
+
         try:
-            decimal_value = Decimal(str(value))
-            decimal_tolerance = Decimal(str(tolerance))
-            normalized = (decimal_value / decimal_tolerance).quantize(Decimal('1')) * decimal_tolerance
-            return float(normalized)
+            quotient = value / tolerance
+            if not math.isfinite(quotient) or abs(quotient) > _NORMALIZE_MAX_QUOTIENT:
+                return _normalize_decimal(value, tolerance)
+            floor = math.floor(quotient)
+            fraction = quotient - floor
+            if abs(fraction - 0.5) < _NORMALIZE_HALF_MARGIN:
+                return _normalize_decimal(value, tolerance)
+            n = floor + 1 if fraction > 0.5 else floor
+            if n == 0:
+                # Decimal は負の値の丸めで -0 を返す（署名の文字列に -0.0 と出るので合わせる）
+                negative = quotient < 0 or (quotient == 0 and math.copysign(1.0, value) < 0)
+                return -0.0 if negative else 0.0
+            parts = _tolerance_decimal_parts.get(tolerance)
+            if parts is None:
+                sign, digits, exponent = Decimal(str(tolerance)).as_tuple()
+                mantissa = int(''.join(map(str, digits))) * (-1 if sign else 1)
+                parts = _tolerance_decimal_parts[tolerance] = (mantissa, exponent)
+            return float(f"{n * parts[0]}e{parts[1]}")
         except Exception:
-            return round(value / tolerance) * tolerance
+            return _normalize_decimal(value, tolerance)
     
     def normalize_coordinate_with_context(self, coord: Any, entity_type: str, 
                                         attribute: str = None) -> Any:
@@ -1005,7 +1051,7 @@ class SignatureGenerator:
             self._add_important_attributes(signature_parts, attrs, entity_type, absolute_entity)
             
             # ジオメトリ詳細
-            self._add_geometry_details(signature_parts, entity_type, attrs)
+            self._add_geometry_details(signature_parts, entity_type, attrs, line_points)
             
             return "_".join(str(p) for p in signature_parts)
             
@@ -1056,10 +1102,15 @@ class SignatureGenerator:
                     normalized_rotation, math.radians(angle_tolerance))
                 signature_parts.append(f"rotation_{normalized_rotation}")
     
-    def _add_geometry_details(self, signature_parts: List, entity_type: str, attrs: Dict):
-        """ジオメトリ詳細を署名に追加"""
+    def _add_geometry_details(self, signature_parts: List, entity_type: str, attrs: Dict,
+                              line_points=None):
+        """ジオメトリ詳細を署名に追加
+
+        `line_points` は呼び出し側が `_canonical_line_points()` で求めた LINE の正規化した端点
+        （同じ丸めを2回しないため。None なら自分で求める）。
+        """
         if entity_type == 'LINE' and 'start' in attrs and 'end' in attrs:
-            start, end = self._canonical_line_points(entity_type, attrs)
+            start, end = line_points if line_points is not None else self._canonical_line_points(entity_type, attrs)
             signature_parts.append(f"line_{start}_{end}")
         
         elif entity_type == 'CIRCLE' and 'center' in attrs and 'radius' in attrs:
@@ -1241,57 +1292,11 @@ class DiffAnalyzer:
             if 'insert_info' in absolute_entity:
                 entity_data['insert_info'] = absolute_entity['insert_info']
             
-            self._extract_geometry_details(absolute_entity, entity_data)
-            
             return entity_data
             
         except Exception as e:
             logger.warning(f"Error creating entity data: {e}")
             return None
-    
-    def _extract_geometry_details(self, absolute_entity: Dict, entity_data: Dict):
-        """ジオメトリ詳細情報の抽出"""
-        try:
-            entity_type = absolute_entity['dxftype']
-            attrs = absolute_entity['attributes']
-            
-            if entity_type == 'LINE' and 'start' in attrs and 'end' in attrs:
-                start = self.signature_generator.transformer.normalize_coordinate_with_context(
-                    attrs['start'], entity_type)
-                end = self.signature_generator.transformer.normalize_coordinate_with_context(
-                    attrs['end'], entity_type)
-                entity_data['line_geometry'] = {'start': start, 'end': end}
-            
-            elif entity_type == 'CIRCLE' and 'center' in attrs and 'radius' in attrs:
-                center = self.signature_generator.transformer.normalize_coordinate_with_context(
-                    attrs['center'], entity_type)
-                entity_data['circle_geometry'] = {'center': center, 'radius': attrs['radius']}
-            
-            elif entity_type == 'ARC' and 'center' in attrs:
-                center = self.signature_generator.transformer.normalize_coordinate_with_context(
-                    attrs['center'], entity_type)
-                entity_data['arc_geometry'] = {
-                    'center': center, 
-                    'radius': attrs.get('radius', 0),
-                    'start_angle': attrs.get('start_angle', 0), 
-                    'end_angle': attrs.get('end_angle', 0)
-                }
-            
-            elif entity_type == 'ELLIPSE' and 'center' in attrs:
-                center = self.signature_generator.transformer.normalize_coordinate_with_context(
-                    attrs['center'], entity_type)
-                major_axis = self.signature_generator.transformer.normalize_coordinate_with_context(
-                    attrs.get('major_axis', (1, 0, 0)), entity_type)
-                entity_data['ellipse_geometry'] = {
-                    'center': center,
-                    'major_axis': major_axis,
-                    'ratio': attrs.get('ratio', 1.0),
-                    'start_param': attrs.get('start_param', 0.0),
-                    'end_param': attrs.get('end_param', 2 * math.pi)
-                }
-                
-        except Exception:
-            pass
     
     def extract_entities_from_doc(self, doc, doc_label: str, expander: EntityExpander,
                                   layout=None) -> Tuple[Dict[str, List], Dict[str, Dict], Dict[str, Set[str]], Dict[str, Tuple[List[float], str]]]:
@@ -1913,7 +1918,8 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
                                        ignore_color_only_changes: bool = False,
                                        offset_detection: Optional[OffsetDetectionConfig] = None,
                                        compare_viewport_changes: bool = False,
-                                       progress=None) -> Tuple[bool, Optional[Dict[str, Any]]]:
+                                       progress=None,
+                                       doc_loader=None) -> Tuple[bool, Optional[Dict[str, Any]]]:
     """
     DXFファイル比較メイン処理（Streamlit用インターフェース）
 
@@ -1976,6 +1982,11 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
             STAGE_DETECT だけ done=済んだ候補数・total=候補の総数が入る）。通知は比較の結果
             （entity_counts・差分DXFの中身）に一切影響しない。通知の例外は握りつぶす
             （_notify_progress 参照）。
+        doc_loader: `doc_loader(file_path)` で文書（`ezdxf` の `Drawing`）を得る関数（オプション。
+            2026-12-17 追加）。None なら `ezdxf.readfile` で読む。呼び出し側が同じファイルを
+            ラベル抽出などでも使うとき、読み込みを1回にするために渡す。渡された文書は
+            **読み取りのみ**で、書き換えない（比較の結果は `doc_loader` の有無で変わらない）。
+            DXF-visual-diff は渡さない。
 
     Returns:
         Tuple[bool, Optional[Dict[str, Any]]]: (成功フラグ, エンティティ数情報)
@@ -2022,7 +2033,7 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
             """モデル空間の4要素に加えて、ペーパースペース（ICADSX Layout）の
             (署名→エンティティの辞書, ページ設定とビューポート) を返す（6要素。
             ペーパースペースが無ければ最後の2つは None）。"""
-            doc = ezdxf.readfile(file_path)
+            doc = (doc_loader or ezdxf.readfile)(file_path)
             result = diff_analyzer.extract_entities_from_doc(doc, doc_label, expander)
             paper_layout = get_paper_layout(doc)
             if paper_layout is not None:
@@ -2281,7 +2292,8 @@ def generate_all_added_dxf(file_path: str, output_file: str, tolerance: float = 
                            unchanged_color: int = 7,
                            unchanged_offset_old_color: int = 8,
                            unchanged_offset_new_color: int = 9,
-                           ignore_color_only_changes: bool = False) -> Tuple[bool, Optional[int]]:
+                           ignore_color_only_changes: bool = False,
+                           doc_loader=None) -> Tuple[bool, Optional[int]]:
     """
     単一のDXFファイル（比較対象なし）から、全エンティティを ADDED として
     出力する差分DXFファイルを作成する。
@@ -2308,6 +2320,8 @@ def generate_all_added_dxf(file_path: str, output_file: str, tolerance: float = 
             compare_dxf_files_and_generate_dxf() と揃えるために受け取る）
         ignore_color_only_changes: SignatureGenerator の ignore_color に渡す
             （count_entities_in_dxf_file() と同じ定義を保つため揃える）
+        doc_loader: `doc_loader(file_path)` で文書を得る関数（オプション。None なら
+            `ezdxf.readfile`）。文書は読み取りのみ（compare_dxf_files_and_generate_dxf() と同じ）
 
     Returns:
         Tuple[bool, Optional[int]]: (成功フラグ, エンティティ数。失敗時は None)
@@ -2323,7 +2337,7 @@ def generate_all_added_dxf(file_path: str, output_file: str, tolerance: float = 
                                     unchanged_offset_old_color, unchanged_offset_new_color)
         output_generator = OutputGenerator(transformer, layer_config, debug=False)
 
-        doc = ezdxf.readfile(file_path)
+        doc = (doc_loader or ezdxf.readfile)(file_path)
         entities, _, _, linetypes = diff_analyzer.extract_entities_from_doc(doc, "NEW", expander)
 
         added_hashes = set(entities.keys())
