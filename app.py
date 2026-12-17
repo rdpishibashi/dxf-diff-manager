@@ -1612,16 +1612,7 @@ def render_step3_diff(complete_pairs):
     )
     offset_detection = None
     if offset_compensation_enabled:
-        offset_detection = OffsetDetectionConfig(
-            min_matches=diff_config.AUTO_OFFSET_MIN_MATCHES,
-            min_distinct_shapes=diff_config.AUTO_OFFSET_MIN_DISTINCT_SHAPES,
-            max_offsets=diff_config.AUTO_OFFSET_MAX_OFFSETS,
-            max_candidates=diff_config.AUTO_OFFSET_MAX_CANDIDATES,
-            max_instances_per_shape=diff_config.AUTO_OFFSET_MAX_INSTANCES_PER_SHAPE,
-            compact_min_matches=diff_config.AUTO_OFFSET_COMPACT_MIN_MATCHES,
-            compact_min_distinct_shapes=diff_config.AUTO_OFFSET_COMPACT_MIN_DISTINCT_SHAPES,
-            compact_max_span=diff_config.AUTO_OFFSET_COMPACT_MAX_SPAN,
-        )
+        offset_detection = OffsetDetectionConfig.from_settings(diff_config)
 
     # 比較開始ボタン
     # 「差分抽出可能なペア：N組」は表示しない（Step3の図面ペア・リストと同内容で

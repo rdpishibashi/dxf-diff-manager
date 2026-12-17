@@ -57,6 +57,26 @@ class OffsetDetectionConfig:
     compact_min_distinct_shapes: int = 2
     compact_max_span: float = 15.0
 
+    @classmethod
+    def from_settings(cls, settings) -> 'OffsetDetectionConfig':
+        """`config.diff_config` のしきい値（`AUTO_OFFSET_*`）から設定を作る。
+
+        `settings` は `AUTO_OFFSET_MIN_MATCHES`・`AUTO_OFFSET_MIN_DISTINCT_SHAPES`・`AUTO_OFFSET_MAX_OFFSETS`・
+        `AUTO_OFFSET_MAX_CANDIDATES`・`AUTO_OFFSET_MAX_INSTANCES_PER_SHAPE`・`AUTO_OFFSET_COMPACT_MIN_MATCHES`・
+        `AUTO_OFFSET_COMPACT_MIN_DISTINCT_SHAPES`・`AUTO_OFFSET_COMPACT_MAX_SPAN` を属性に持つもの。
+        自動検出を行うかどうか（`AUTO_OFFSET_DETECTION` やチェックボックス）はここでは見ない（呼び出し側が決める）。
+        """
+        return cls(
+            min_matches=settings.AUTO_OFFSET_MIN_MATCHES,
+            min_distinct_shapes=settings.AUTO_OFFSET_MIN_DISTINCT_SHAPES,
+            max_offsets=settings.AUTO_OFFSET_MAX_OFFSETS,
+            max_candidates=settings.AUTO_OFFSET_MAX_CANDIDATES,
+            max_instances_per_shape=settings.AUTO_OFFSET_MAX_INSTANCES_PER_SHAPE,
+            compact_min_matches=settings.AUTO_OFFSET_COMPACT_MIN_MATCHES,
+            compact_min_distinct_shapes=settings.AUTO_OFFSET_COMPACT_MIN_DISTINCT_SHAPES,
+            compact_max_span=settings.AUTO_OFFSET_COMPACT_MAX_SPAN,
+        )
+
 
 @dataclass
 class DetectedOffset:
