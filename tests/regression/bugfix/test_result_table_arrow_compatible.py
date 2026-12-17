@@ -13,7 +13,7 @@ Step4「差分抽出結果」の結果詳細テーブル（result_data）が、�
     完全新規図面（流用元の参照が無い図面）の entity_counts は
     {'added_entities': count, 'total_entities': count} のみで
     'deleted_entities' キーを持たない（model/diff_export.py 参照）。
-    app.py の結果詳細テーブル組み立てで `entity_counts.get('deleted_entities', '-')`
+    view/diff_step.py の結果詳細テーブル組み立てで `entity_counts.get('deleted_entities', '-')`
     としていたため、通常ペアの行（int）と完全新規図面の行（'-' 文字列）が同じ
     '削除図形数'（同様に'変更ラベル数'）列に混在する object dtype の DataFrame が
     できる。これを直接 st.dataframe() に渡すと、pyarrow が先頭値から列型を
@@ -48,7 +48,7 @@ from model.master_ledger import make_dataframe_arrow_compatible
 def _build_mixed_result_data():
     """通常ペア（entity_countsにdeleted_entitiesあり）と完全新規図面
     （entity_countsにdeleted_entitiesなし）が混在する結果テーブルを模す
-    （app.py::render_step3_diff() の result_data 組み立てと同じ形）。"""
+    （view/diff_step.py::_render_result_summary() の result_data 組み立てと同じ形）。"""
     rows = []
     for result in [
         {'main_drawing': 'A', 'source_drawing': 'B', 'output_filename': 'A_vs_B.dxf',

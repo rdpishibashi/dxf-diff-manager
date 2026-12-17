@@ -169,3 +169,25 @@ def test_offset_detection_reflected_in_master_ledger():
 if __name__ == '__main__':
     import pytest
     sys.exit(pytest.main([__file__, "-v"]))
+
+
+def test_offset_detection_config_is_built_from_every_auto_offset_setting():
+    """`OffsetDetectionConfig.from_settings(diff_config)` が、`config.py` の `AUTO_OFFSET_*` の8項目を
+    それぞれ対応するフィールドへ渡す（画面から渡す設定の組み立てを1か所にしたため、取り違えを防ぐ）。
+    項目ごとに別の値を入れ、入れ違いがあれば値が合わなくなるようにする。"""
+    from types import SimpleNamespace
+
+    settings = SimpleNamespace(
+        AUTO_OFFSET_MIN_MATCHES=11, AUTO_OFFSET_MIN_DISTINCT_SHAPES=6, AUTO_OFFSET_MAX_OFFSETS=51,
+        AUTO_OFFSET_MAX_CANDIDATES=201, AUTO_OFFSET_MAX_INSTANCES_PER_SHAPE=9,
+        AUTO_OFFSET_COMPACT_MIN_MATCHES=5, AUTO_OFFSET_COMPACT_MIN_DISTINCT_SHAPES=3,
+        AUTO_OFFSET_COMPACT_MAX_SPAN=16.5)
+    assert OffsetDetectionConfig.from_settings(settings) == OffsetDetectionConfig(
+        min_matches=11, min_distinct_shapes=6, max_offsets=51, max_candidates=201,
+        max_instances_per_shape=9, compact_min_matches=5, compact_min_distinct_shapes=3, compact_max_span=16.5)
+
+    from config import diff_config
+    built = OffsetDetectionConfig.from_settings(diff_config)
+    assert (built.min_matches, built.max_candidates, built.compact_max_span) == (
+        diff_config.AUTO_OFFSET_MIN_MATCHES, diff_config.AUTO_OFFSET_MAX_CANDIDATES,
+        diff_config.AUTO_OFFSET_COMPACT_MAX_SPAN)

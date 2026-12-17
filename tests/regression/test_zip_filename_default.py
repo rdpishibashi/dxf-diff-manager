@@ -28,7 +28,7 @@ from datetime import datetime
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
-import app
+from view import download as app  # compute_default_zip_basename は view/download.py にある
 
 
 def test_new_master_all_in_one_mode():
