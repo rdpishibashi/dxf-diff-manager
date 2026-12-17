@@ -1887,7 +1887,8 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
                                        offset_new: Optional[Tuple[float, float]] = None,
                                        pair_cache: Optional[PairFileCache] = None,
                                        ignore_color_only_changes: bool = False,
-                                       offset_detection: Optional[OffsetDetectionConfig] = None) -> Tuple[bool, Optional[Dict[str, Any]]]:
+                                       offset_detection: Optional[OffsetDetectionConfig] = None,
+                                       compare_viewport_changes: bool = False) -> Tuple[bool, Optional[Dict[str, Any]]]:
     """
     DXFファイル比較メイン処理（Streamlit用インターフェース）
 
@@ -1941,6 +1942,10 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
                     の ignore_color 参照）
         offset_detection: 複数オフセットの自動検出を有効にする場合、
             `OffsetDetectionConfig` を渡す（オプション。`None` なら自動検出しない）。
+        compare_viewport_changes: True の場合、ペーパースペースのビューポート（窓）の変更
+            （縮尺・枠・範囲）を比べ、変わった窓の枠と注記を用紙に書く（件数には数えない。
+            compare_viewports() 参照）。既定は False（2026-12-17 のユーザー決定で、窓は比べず
+            新図面の窓を写すだけにした。コードは必要になったとき用に残してある）。
 
     Returns:
         Tuple[bool, Optional[Dict[str, Any]]]: (成功フラグ, エンティティ数情報)
@@ -2102,10 +2107,11 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
             paper_deleted_count = len(paper_deleted)
             paper_added_count = len(paper_added)
             paper_unchanged_count = len(paper_common)
-            # ビューポートの変更（旧・新の両方に窓があるときだけ比べる。件数には数えず、出力にだけ書く）。
+            # ビューポートの変更（compare_viewport_changes=True のときだけ。既定は False＝窓は比べず、新図面の窓を写すだけ。
+            # 旧・新の両方に窓があるときだけ比べる。件数には数えず、出力にだけ書く）。
             # 補正値は旧＝新＋補正値の向き（自動検出と手動の offset_new）
             viewport_changes = []
-            if paper_setup_old is not None and paper_setup_new is not None:
+            if compare_viewport_changes and paper_setup_old is not None and paper_setup_new is not None:
                 viewport_offsets = [tuple(info['offset']) for info in detected_offsets_info]
                 if has_offset:
                     viewport_offsets.append(tuple(offset_new))

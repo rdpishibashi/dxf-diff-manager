@@ -401,13 +401,6 @@ def test_real_icadsx_drawings_get_a_paper_layout_with_viewports():
         paper_total = sum(1 for e in doc.layouts.get(PAPER) if e.dxftype() != 'VIEWPORT')
         model_total = len(list(doc.modelspace()))
         assert paper_total > 0
-        # 窓の変更の枠・注記は件数に数えない（2026-12-17、ユーザー決定）ので、出力の図形数から引く。
-        # 注記1つにつき 削除＝旧の枠1＋注記1、追加＝新の枠1＋注記1、変更＝旧・新の枠2＋注記1。
-        notes = sorted(e.dxf.text for e in doc.layouts.get(PAPER).query('TEXT')
-                       if e.dxf.text.startswith('ビューポート'))
-        # 別図面の流用: 旧6個・新2個の窓の枠が重ならない → 全部 削除／追加
-        assert notes == ['ビューポート削除'] * 6 + ['ビューポート追加'] * 2
-        marks = sum(3 if t.startswith('ビューポート変更') else 2 for t in notes)
         assert counts['deleted_entities'] + counts['added_entities'] + counts['unchanged_entities'] \
-            == paper_total + model_total - marks
+            == paper_total + model_total
         assert not doc.audit().errors

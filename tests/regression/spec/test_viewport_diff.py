@@ -26,6 +26,11 @@
     8. 枠・注記の色は BYLAYER。件数（entity_counts の全キー）は窓を変えても変わらない。
     9. compare_viewports() の単体: IoU での対応づけ（並び順に依らない）、大きさ 0 の窓は比べない。
 
+    10. 既定（compare_viewport_changes を渡さない）では窓を比べない＝枠・注記は出ない（2026-12-17、ユーザー決定。
+        見え方を確かめた結果、窓の差分表示は使わないことにした。コードは必要になったとき用に残してあり、
+        compare_viewport_changes=True で働く）。
+    11. 実データ（別図面の流用 EE5322-455-07A→14A）で、ON のとき件数の合計＝出力の図形数−窓の印の数。
+
 実行:
     cd DXF-diff-manager
     python -m pytest tests/regression/spec/test_viewport_diff.py -v
@@ -87,6 +92,7 @@ def _run(old_doc, new_doc, tmpdir, **kwargs):
     old_doc.saveas(path_old)
     new_doc.saveas(path_new)
     out = os.path.join(tmpdir, 'diff.dxf')
+    kwargs.setdefault('compare_viewport_changes', True)   # 既定は OFF（窓は比べない）。このファイルは ON の挙動を守る
     ok, counts = compare_dxf_files_and_generate_dxf(path_old, path_new, out, tolerance=TOLERANCE, **kwargs)
     assert ok, 'DXF比較処理が失敗した'
     return ezdxf.readfile(out), counts
@@ -292,3 +298,68 @@ def test_competing_candidates_pair_with_the_larger_overlap_not_the_first_in_orde
     changed = [c for c in changes if c['kind'] == 'changed']
     assert len(changed) == 1 and changed[0]['new'][0] == 55.0          # near の枠（x0 = 205 - 150）
     assert [c['new'][0] for c in changes if c['kind'] == 'new_only'] == [110.0]   # far は「追加」
+
+
+# ── 受入条件 10: 既定は OFF ───────────────────────────────────────────────
+
+def test_default_does_not_compare_viewports():
+    """窓の差分表示は既定で OFF（ユーザー決定 2026-12-17）。枠が変わっていても枠・注記を書かず、件数も同じ。"""
+    moved = ((205.0, 150.0), (300.0, 200.0), (500.0, 400.0), 600.0)
+    with tempfile.TemporaryDirectory() as d:
+        doc_off, counts_off = _run(_make_doc([MAIN]), _make_doc([moved]), d, compare_viewport_changes=False)
+        doc_on, counts_on = _run(_make_doc([MAIN]), _make_doc([moved]), d)
+        # 引数を渡さない呼び出し（アプリ・diff_export.py と同じ）
+        path_old, path_new, out = (os.path.join(d, n) for n in ('old.dxf', 'new.dxf', 'diff.dxf'))
+        ok, counts_default = compare_dxf_files_and_generate_dxf(path_old, path_new, out, tolerance=TOLERANCE)
+        assert ok
+        doc_default = ezdxf.readfile(out)
+    assert _paper_marks(doc_off) == ([], []) and _paper_marks(doc_default) == ([], [])
+    assert _paper_marks(doc_on)[1] != []                                   # ON なら書かれる（比較の対照）
+    assert _counts(counts_default) == _counts(counts_off) == _counts(counts_on)
+
+
+# ── 受入条件 11: 実データ ─────────────────────────────────────────────────
+
+_SAMPLE_POOL = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))), 'sample-dxf')
+
+
+def _find_sample(name):
+    """sample-dxf 配下をファイル名で再帰探索する（見つからなければ失敗。skip しない）。"""
+    for dirpath, dirnames, filenames in os.walk(_SAMPLE_POOL):
+        dirnames.sort()
+        if name in filenames:
+            return os.path.join(dirpath, name)
+    raise AssertionError(f'{name} が {_SAMPLE_POOL} 配下（再帰）に無い（データ欠落）')
+
+
+def test_real_drawings_counts_exclude_viewport_marks():
+    """ON のとき、件数の合計は出力の図形数から窓の印（枠・注記）を引いた数に一致する（印は件数に数えない）。
+
+    別図面の流用（EE5322-455-07A→14A）は旧6個・新2個の窓が重ならず、全部 削除／追加になる。
+    注記1つにつき 削除＝旧の枠1＋注記1、追加＝新の枠1＋注記1、変更＝旧・新の枠2＋注記1。
+    """
+    path_old = _find_sample('EE5322-455-07A.dxf')
+    path_new = _find_sample('EE5322-455-14A.dxf')
+    with tempfile.TemporaryDirectory() as d:
+        out = os.path.join(d, 'diff.dxf')
+        ok, counts = compare_dxf_files_and_generate_dxf(path_old, path_new, out, compare_viewport_changes=True)
+        assert ok
+        doc = ezdxf.readfile(out)
+        paper = doc.layouts.get(PAPER)
+        notes = sorted(e.dxf.text for e in paper.query('TEXT') if e.dxf.text.startswith('ビューポート'))
+        assert notes == ['ビューポート削除'] * 6 + ['ビューポート追加'] * 2
+        marks = sum(3 if t.startswith('ビューポート変更') else 2 for t in notes)
+        paper_total = sum(1 for e in paper if e.dxftype() != 'VIEWPORT')
+        model_total = len(list(doc.modelspace()))
+        assert counts['deleted_entities'] + counts['added_entities'] + counts['unchanged_entities'] \
+            == paper_total + model_total - marks
+
+        # OFF（既定）なら印は無く、元の式がそのまま成り立つ
+        out_off = os.path.join(d, 'diff_off.dxf')
+        ok, counts_off = compare_dxf_files_and_generate_dxf(path_old, path_new, out_off)
+        assert ok
+        doc_off = ezdxf.readfile(out_off)
+        assert counts_off == counts
+        paper_off = sum(1 for e in doc_off.layouts.get(PAPER) if e.dxftype() != 'VIEWPORT')
+        assert paper_off == paper_total - marks
