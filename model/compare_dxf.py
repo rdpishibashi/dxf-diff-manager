@@ -5,7 +5,7 @@ import json
 import math
 from collections import defaultdict, Counter
 from pathlib import Path
-from typing import Dict, List, Tuple, Set, Optional, Any
+from typing import Dict, List, Tuple, Set, Optional, Any, NamedTuple
 from decimal import Decimal, getcontext
 import logging
 import numpy as np
@@ -1875,6 +1875,206 @@ class OutputGenerator:
             return False
 
 
+class _Components(NamedTuple):
+    """比較に使う部品一式（`_build_components()` が作る）。`output_generator` は色を渡したときだけ。"""
+    transformer: 'CoordinateTransformer'
+    signature_generator: 'SignatureGenerator'
+    diff_analyzer: 'DiffAnalyzer'
+    output_generator: Optional['OutputGenerator']
+
+
+def _build_components(tolerance: float, ignore_color_only_changes: bool,
+                      layer_colors: Optional[Tuple[int, int, int, int, int]] = None) -> _Components:
+    """座標変換・署名・抽出（・出力）の部品を組み立てる。公開の3関数が同じ組み立てを使う。
+
+    `layer_colors` は (DELETED, ADDED, UNCHANGED, UNCHANGED_OFFSET_OLD, UNCHANGED_OFFSET_NEW) の色。
+    None なら出力の部品は作らない（件数を数えるだけの関数用）。
+    `EntityExpander` はここでは作らない（`_new_expander()`。OLD・NEW で別々に作る。理由は同関数）。
+    """
+    transformer = CoordinateTransformer(ToleranceConfig(tolerance), debug=False)
+    signature_generator = SignatureGenerator(transformer, debug=False, ignore_color=ignore_color_only_changes)
+    diff_analyzer = DiffAnalyzer(signature_generator, debug=False)
+    output_generator = None
+    if layer_colors is not None:
+        output_generator = OutputGenerator(transformer, LayerConfig(*layer_colors), debug=False)
+    return _Components(transformer, signature_generator, diff_analyzer, output_generator)
+
+
+def _new_expander(transformer: 'CoordinateTransformer') -> 'EntityExpander':
+    """展開器を作る（常に生の座標で展開する。オフセットは一致判定にだけ使い、展開には使わない）。
+
+    展開器は図形ごとの局所属性を `id(entity)` でキャッシュするので、**OLD・NEW・図面ごとに別々に作る**
+    （1つを共有すると、別の文書の図形と id が衝突しうる）。
+    """
+    return EntityExpander(transformer, debug=False, global_offset=None)
+
+
+class _LoadedDrawing(NamedTuple):
+    """1つの図面の読み込み・展開の結果。モデル空間の4要素と、ペーパースペース（無ければ None）。"""
+    entities: Dict[str, List]
+    data: Dict[str, Dict]
+    locations: Dict[str, Set[str]]
+    linetypes: Dict[str, Tuple[List[float], str]]
+    paper_entities: Optional[Dict[str, List]]
+    paper_setup: Optional[Dict]
+
+
+def _load_drawing(file_path: str, doc_label: str, expander: 'EntityExpander',
+                  diff_analyzer: 'DiffAnalyzer', doc_loader=None) -> _LoadedDrawing:
+    """DXF を読み、モデル空間とペーパースペース（ICADSX Layout）の図形を署名ごとに展開する。
+
+    文書は `doc_loader(file_path)`（None なら `ezdxf.readfile`）で得て、読み取りのみ。読み終えたら手放す。
+    """
+    doc = (doc_loader or ezdxf.readfile)(file_path)
+    model_space = diff_analyzer.extract_entities_from_doc(doc, doc_label, expander)
+    paper_layout = get_paper_layout(doc)
+    if paper_layout is not None:
+        paper_entities = diff_analyzer.extract_entities_from_doc(
+            doc, doc_label, expander, layout=paper_layout)[0]
+        paper_setup = extract_paper_setup(paper_layout)
+    else:
+        paper_entities, paper_setup = None, None
+    del doc
+    return _LoadedDrawing(*model_space, paper_entities, paper_setup)
+
+
+def _load_both(file_old: str, file_new: str, expander_old: 'EntityExpander', expander_new: 'EntityExpander',
+               diff_analyzer: 'DiffAnalyzer', pair_cache: Optional['PairFileCache'], doc_loader,
+               progress) -> Tuple[_LoadedDrawing, _LoadedDrawing]:
+    """旧・新の図面を読み込んで展開する（OLD → NEW の順。各読み込みの直前に進み具合を通知する）。
+
+    `pair_cache` があれば、バッチ内で同じファイルが他の組にも出てくるとき、読み込み・展開済みの結果を
+    再利用する（再利用の無いファイルは覚えない）。キーは両側とも (file_path, None)。
+    """
+    def load(file_path, doc_label, expander):
+        def compute():
+            return _load_drawing(file_path, doc_label, expander, diff_analyzer, doc_loader)
+        if pair_cache is None:
+            return compute()
+        return pair_cache.get_or_compute((file_path, None), compute)
+
+    _notify_progress(progress, STAGE_LOAD_OLD)
+    loaded_old = load(file_old, "OLD", expander_old)
+    _notify_progress(progress, STAGE_LOAD_NEW)
+    loaded_new = load(file_new, "NEW", expander_new)
+    return loaded_old, loaded_new
+
+
+class _OffsetMatches(NamedTuple):
+    """オフセット補正（手動指定と自動検出の和集合）で一致した図形。"""
+    new_hashes: Set[str]          # 補正して OLD と一致した NEW 側の署名（UNCHANGED_OFFSET_NEW）
+    old_hashes: Set[str]          # その一致先の OLD 側の署名（common と重なりうる。呼び出し側で除く）
+    detected: List[Dict[str, Any]]  # 自動検出で採用されたオフセットの情報（件数の降順）
+    rejected: int                 # しきい値未満で不採用になった候補の数
+
+
+def _match_offsets(loaded_old: _LoadedDrawing, loaded_new: _LoadedDrawing, common_hashes: Set[str],
+                   components: _Components, offset_new: Optional[Tuple[float, float]], has_offset: bool,
+                   offset_detection: Optional[OffsetDetectionConfig], tolerance: float,
+                   progress) -> _OffsetMatches:
+    """第1パスで一致しなかった図形を、補正値だけ平行移動して OLD と突き合わせる（第2・第3パス）。
+
+    第2パス: `offset_new`（手動の単一の補正値）。第3パス: `offset_detection`（複数の補正値を自動検出。
+    `model/offset_detector.py`）。両方あれば和集合。DXF の再読み込み・再展開はせず、展開済みの NEW の
+    図形を平行移動して署名を作り直す。
+    """
+    entities_old, entities_new = loaded_old.entities, loaded_new.entities
+    hashes_old = set(entities_old.keys())
+    hashes_new = set(entities_new.keys())
+    diff_analyzer = components.diff_analyzer
+
+    new_hashes: Set[str] = set()
+    old_hashes: Set[str] = set()
+
+    if has_offset:
+        for new_hash in hashes_new - common_hashes:
+            instances = entities_new.get(new_hash)
+            if not instances:
+                continue
+            absolute_entity = instances[0][1]['absolute_entity']
+            shifted_entity = translate_absolute_entity(absolute_entity, offset_new)
+            shifted_data = diff_analyzer.create_entity_data_from_absolute(shifted_entity)
+            shifted_hash = diff_analyzer.generate_enhanced_hash(shifted_data)
+            if shifted_hash and shifted_hash in hashes_old:
+                new_hashes.add(new_hash)
+                old_hashes.add(shifted_hash)
+
+    detected_info: List[Dict[str, Any]] = []
+    rejected = 0
+    if offset_detection is not None:
+        # 手動指定で一致した残りの未一致の図形に対して検出する
+        unmatched_old = hashes_old - common_hashes - old_hashes
+        unmatched_new = hashes_new - common_hashes - new_hashes
+
+        _notify_progress(progress, STAGE_DETECT_PREPARE)
+        detected, rejected = detect_offsets(
+            entities_old, entities_new, unmatched_old, unmatched_new, hashes_old,
+            signature_fn=components.signature_generator.create_absolute_entity_signature,
+            hash_fn=diff_analyzer.generate_enhanced_hash,
+            entity_data_fn=diff_analyzer.create_entity_data_from_absolute,
+            translate_fn=translate_absolute_entity,
+            tolerance=tolerance,
+            config=offset_detection,
+            progress=(None if progress is None else
+                      (lambda done, total: _notify_progress(progress, STAGE_DETECT, done, total))),
+        )
+        for detected_offset in detected:
+            new_hashes |= detected_offset.matched_new_hashes
+            old_hashes |= detected_offset.matched_old_hashes
+            detected_info.append({
+                'offset': detected_offset.offset,
+                'matches': len(detected_offset.matched_new_hashes),
+                'shapes': detected_offset.distinct_shapes,
+                'span': detected_offset.span,
+                'compact': detected_offset.compact,
+            })
+
+    return _OffsetMatches(new_hashes, old_hashes, detected_info, rejected)
+
+
+def _compare_paper_space(loaded_old: _LoadedDrawing, loaded_new: _LoadedDrawing,
+                         detected_offsets: List[Dict[str, Any]], offset_new, has_offset: bool,
+                         compare_viewport_changes: bool, tolerance: float
+                         ) -> Tuple[Optional[Dict[str, Any]], int, int, int]:
+    """ペーパースペース（ICADSX Layout）を、モデル空間とは別に突き合わせる。
+
+    署名の辞書を空間ごとに分けるので、モデル空間の図形と一致と判定されることは無い。オフセット補正はしない。
+    旧・新のどちらにも無ければ `(None, 0, 0, 0)`（出力・件数は従来と同じ）。
+    戻り値: (出力に渡す用紙の辞書, 削除・追加・変更なしの件数)。
+    """
+    if loaded_old.paper_entities is None and loaded_new.paper_entities is None:
+        return None, 0, 0, 0
+
+    paper_old = loaded_old.paper_entities or {}
+    paper_new = loaded_new.paper_entities or {}
+    paper_hashes_old = set(paper_old.keys())
+    paper_hashes_new = set(paper_new.keys())
+    paper_common = paper_hashes_old & paper_hashes_new
+    paper_deleted = paper_hashes_old - paper_hashes_new
+    paper_added = paper_hashes_new - paper_hashes_old
+
+    # ビューポート（窓）の変更は `compare_viewport_changes=True` のときだけ、旧・新の両方に窓があるときに
+    # 比べる（件数には数えず、出力にだけ書く）。補正値は旧＝新＋補正値の向き（自動検出と手動の offset_new）
+    viewport_changes = []
+    if compare_viewport_changes and loaded_old.paper_setup is not None and loaded_new.paper_setup is not None:
+        viewport_offsets = [tuple(info['offset']) for info in detected_offsets]
+        if has_offset:
+            viewport_offsets.append(tuple(offset_new))
+        viewport_changes = compare_viewports(
+            loaded_old.paper_setup.get('viewports', []), loaded_new.paper_setup.get('viewports', []),
+            viewport_offsets, tolerance)
+
+    paper_setup = loaded_new.paper_setup if loaded_new.paper_setup is not None else loaded_old.paper_setup
+    paper = {
+        'entities_old': paper_old, 'entities_new': paper_new,
+        'deleted': paper_deleted, 'added': paper_added, 'common': paper_common,
+        # ページ設定・ビューポートは新図面にあれば新図面から、無ければ旧図面から
+        'setup': paper_setup,
+        'viewport_changes': viewport_changes,
+    }
+    return paper, len(paper_deleted), len(paper_added), len(paper_common)
+
+
 class PairFileCache:
     """create_diff_zip() のバッチ処理内で、同じDXFファイルが複数ペアの
     main/source として再利用される場合に、ezdxf読み込み＋エンティティ展開の
@@ -1927,8 +2127,8 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
     エンティティを ADDED として出力する（標準的な diff の慣習: file_old=旧基準、
     file_new=新比較対象）。呼び出し元は必ず「旧図面（流用元）ファイルを file_old、
     新図面（流用先）ファイルを file_new」の順で渡すこと。逆にすると
-    ADDED/DELETED レイヤーの内容が入れ替わる（2026-07 に実際に発生した不具合。
-    model/diff_export.py の呼び出し箇所と tests/unit/test_compare_dxf.py 参照）。
+    ADDED/DELETED レイヤーの内容が入れ替わる（model/diff_export.py の呼び出し箇所と
+    tests/unit/test_compare_dxf.py 参照）。
 
     出力は5レイヤー構成（ADDED/DELETED/UNCHANGED/UNCHANGED_OFFSET_OLD/
     UNCHANGED_OFFSET_NEW。詳細は create_diff_dxf()）。各図形は1つのレイヤーにだけ入り、
@@ -1964,10 +2164,8 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
         pair_cache: バッチ内で同じファイルが複数ペアに登場する場合の再解析回避キャッシュ
                     （省略時はキャッシュなしで毎回読み込む。呼び出し元が
                     create_diff_zip() のバッチ単位で1つ生成し、全ペアに渡す想定。
-                    2026-09-18、和集合型オフセット補正への変更に伴い、NEW側の
-                    キャッシュキーも (file_path, None) に単純化した——NEW側は
-                    常に生座標で展開されるため、offset_new の値でキャッシュを
-                    分ける必要がなくなったため）
+                    キャッシュキーは OLD・NEW とも (file_path, None)——NEW側も
+                    常に生座標で展開するため、offset_new の値でキャッシュを分けない）
         ignore_color_only_changes: True の場合、座標・形状が一致し color だけが
                     異なるエンティティを UNCHANGED として扱う（SignatureGenerator
                     の ignore_color 参照）
@@ -1975,15 +2173,15 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
             `OffsetDetectionConfig` を渡す（オプション。`None` なら自動検出しない）。
         compare_viewport_changes: True の場合、ペーパースペースのビューポート（窓）の変更
             （縮尺・枠・範囲）を比べ、変わった窓の枠と注記を用紙に書く（件数には数えない。
-            compare_viewports() 参照）。既定は False（2026-12-17 のユーザー決定で、窓は比べず
-            新図面の窓を写すだけにした。コードは必要になったとき用に残してある）。
-        progress: 進み具合の通知（オプション。None なら何もしない。2026-12-17 追加）。
+            compare_viewports() 参照）。既定は False（窓は比べず新図面の窓を写すだけ。
+            コードは必要になったとき用に残してある）。
+        progress: 進み具合の通知（オプション。None なら何もしない）。
             `progress(stage, done, total)` を段階の変わり目で呼ぶ（stage は STAGE_* の文字列。
             STAGE_DETECT だけ done=済んだ候補数・total=候補の総数が入る）。通知は比較の結果
             （entity_counts・差分DXFの中身）に一切影響しない。通知の例外は握りつぶす
             （_notify_progress 参照）。
-        doc_loader: `doc_loader(file_path)` で文書（`ezdxf` の `Drawing`）を得る関数（オプション。
-            2026-12-17 追加）。None なら `ezdxf.readfile` で読む。呼び出し側が同じファイルを
+        doc_loader: `doc_loader(file_path)` で文書（`ezdxf` の `Drawing`）を得る関数（オプション）。
+            None なら `ezdxf.readfile` で読む。呼び出し側が同じファイルを
             ラベル抽出などでも使うとき、読み込みを1回にするために渡す。渡された文書は
             **読み取りのみ**で、書き換えない（比較の結果は `doc_loader` の有無で変わらない）。
             DXF-visual-diff は渡さない。
@@ -2015,173 +2213,48 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
                   候補オフセット数（offset_detection未指定時は0）
     """
     try:
-        # 設定の初期化
-        tolerance_config = ToleranceConfig(tolerance)
-        transformer = CoordinateTransformer(tolerance_config, debug=False)
-        expander_old = EntityExpander(transformer, debug=False, global_offset=None)
-        # ファイルNEWは常に生の座標で展開する（和集合型: オフセットは一致判定にのみ使う。
-        # NEW全体をあらかじめ平行移動する旧・置き換え型の挙動はここでは行わない）
-        expander_new = EntityExpander(transformer, debug=False, global_offset=None)
-        signature_generator = SignatureGenerator(transformer, debug=False,
-                                                 ignore_color=ignore_color_only_changes)
-        diff_analyzer = DiffAnalyzer(signature_generator, debug=False)
-        layer_config = LayerConfig(deleted_color, added_color, unchanged_color,
-                                    unchanged_offset_old_color, unchanged_offset_new_color)
-        output_generator = OutputGenerator(transformer, layer_config, debug=False)
+        components = _build_components(
+            tolerance, ignore_color_only_changes,
+            (deleted_color, added_color, unchanged_color, unchanged_offset_old_color, unchanged_offset_new_color))
+        # OLD・NEW とも生の座標で展開する（和集合型: 補正値は一致判定にだけ使う）
+        expander_old = _new_expander(components.transformer)
+        expander_new = _new_expander(components.transformer)
 
-        def _load_entities(file_path, doc_label, expander):
-            """モデル空間の4要素に加えて、ペーパースペース（ICADSX Layout）の
-            (署名→エンティティの辞書, ページ設定とビューポート) を返す（6要素。
-            ペーパースペースが無ければ最後の2つは None）。"""
-            doc = (doc_loader or ezdxf.readfile)(file_path)
-            result = diff_analyzer.extract_entities_from_doc(doc, doc_label, expander)
-            paper_layout = get_paper_layout(doc)
-            if paper_layout is not None:
-                paper_entities = diff_analyzer.extract_entities_from_doc(
-                    doc, doc_label, expander, layout=paper_layout)[0]
-                paper_setup = extract_paper_setup(paper_layout)
-            else:
-                paper_entities, paper_setup = None, None
-            del doc
-            return result + (paper_entities, paper_setup)
-
-        # エンティティ抽出（OLD・NEWとも生の座標で展開。和集合型のため
-        # pair_cache のキーも両者とも (file_path, None) で揃える）
-        # pair_cache がある場合、バッチ内で同じファイルが他のペアにも登場するなら
-        # 読み込み・展開済みの結果を再利用する（再利用がないファイルはキャッシュしない）
-        if pair_cache is not None:
-            _notify_progress(progress, STAGE_LOAD_OLD)
-            (entities_old, data_old, locations_old, linetypes_old,
-             paper_entities_old, paper_setup_old) = pair_cache.get_or_compute(
-                (file_old, None), lambda: _load_entities(file_old, "OLD", expander_old))
-            _notify_progress(progress, STAGE_LOAD_NEW)
-            (entities_new, data_new, locations_new, linetypes_new,
-             paper_entities_new, paper_setup_new) = pair_cache.get_or_compute(
-                (file_new, None), lambda: _load_entities(file_new, "NEW", expander_new))
-        else:
-            _notify_progress(progress, STAGE_LOAD_OLD)
-            (entities_old, data_old, locations_old, linetypes_old,
-             paper_entities_old, paper_setup_old) = _load_entities(file_old, "OLD", expander_old)
-            _notify_progress(progress, STAGE_LOAD_NEW)
-            (entities_new, data_new, locations_new, linetypes_new,
-             paper_entities_new, paper_setup_new) = _load_entities(file_new, "NEW", expander_new)
+        loaded_old, loaded_new = _load_both(
+            file_old, file_new, expander_old, expander_new, components.diff_analyzer,
+            pair_cache, doc_loader, progress)
 
         _notify_progress(progress, STAGE_MATCH)
 
-        # 差分計算（第1パス: オフセット無しでの完全一致）
-        hashes_old = set(entities_old.keys())
-        hashes_new = set(entities_new.keys())
-
+        # 第1パス: オフセット無しでの完全一致
+        hashes_old = set(loaded_old.entities.keys())
+        hashes_new = set(loaded_new.entities.keys())
         common_hashes = hashes_old & hashes_new
 
-        # 第2パス（和集合型オフセット補正）:
-        # 完全一致しなかった NEW 側の要素を (dx, dy) だけ平行移動して再ハッシュし、
-        # OLD 側と一致するものを「オフセット一致」として UNCHANGED_OFFSET に振り分ける。
-        # DXFの再パース・再展開は行わず、展開済みエンティティ（NEW）を平行移動するのみ
-        # （EntityExpander が offset 適用済みで展開するのと数値的に等価）。
-        offset_matched_new_hashes: Set[str] = set()
-        matched_old_hashes_by_offset: Set[str] = set()
-
+        # 第2・第3パス: オフセット補正（和集合型。補正なしで一致した図形は UNCHANGED のまま残り、
+        # 補正して初めて一致した図形だけが UNCHANGED_OFFSET_OLD／NEW に入る）
         has_offset = offset_new is not None and (offset_new[0] != 0 or offset_new[1] != 0)
-        if has_offset:
-            for new_hash in hashes_new - common_hashes:
-                instances = entities_new.get(new_hash)
-                if not instances:
-                    continue
-                absolute_entity = instances[0][1]['absolute_entity']
-                shifted_entity = translate_absolute_entity(absolute_entity, offset_new)
-                shifted_data = diff_analyzer.create_entity_data_from_absolute(shifted_entity)
-                shifted_hash = diff_analyzer.generate_enhanced_hash(shifted_data)
-                if shifted_hash and shifted_hash in hashes_old:
-                    offset_matched_new_hashes.add(new_hash)
-                    matched_old_hashes_by_offset.add(shifted_hash)
+        matches = _match_offsets(loaded_old, loaded_new, common_hashes, components, offset_new, has_offset,
+                                 offset_detection, tolerance, progress)
 
-        # 第3パス（複数オフセットの自動検出）:
-        # offset_new の手動指定で一致しなかった残りの未一致エンティティに対して、
-        # model/offset_detector.py で複数のオフセット候補を自動検出する。
-        # offset_new と offset_detection は併用可能（和集合）。
-        detected_offsets_info: List[Dict[str, Any]] = []
-        rejected_offset_candidates = 0
-
-        if offset_detection is not None:
-            unmatched_old_for_detection = hashes_old - common_hashes - matched_old_hashes_by_offset
-            unmatched_new_for_detection = hashes_new - common_hashes - offset_matched_new_hashes
-
-            _notify_progress(progress, STAGE_DETECT_PREPARE)
-            detected, rejected_offset_candidates = detect_offsets(
-                entities_old, entities_new,
-                unmatched_old_for_detection, unmatched_new_for_detection, hashes_old,
-                signature_fn=signature_generator.create_absolute_entity_signature,
-                hash_fn=diff_analyzer.generate_enhanced_hash,
-                entity_data_fn=diff_analyzer.create_entity_data_from_absolute,
-                translate_fn=translate_absolute_entity,
-                tolerance=tolerance,
-                config=offset_detection,
-                progress=(None if progress is None else
-                          (lambda done, total: _notify_progress(progress, STAGE_DETECT, done, total))),
-            )
-            for detected_offset in detected:
-                offset_matched_new_hashes |= detected_offset.matched_new_hashes
-                matched_old_hashes_by_offset |= detected_offset.matched_old_hashes
-                detected_offsets_info.append({
-                    'offset': detected_offset.offset,
-                    'matches': len(detected_offset.matched_new_hashes),
-                    'shapes': detected_offset.distinct_shapes,
-                    'span': detected_offset.span,
-                    'compact': detected_offset.compact,
-                })
-
-        deleted_hashes = hashes_old - common_hashes - matched_old_hashes_by_offset
-        added_hashes = hashes_new - common_hashes - offset_matched_new_hashes
+        deleted_hashes = hashes_old - common_hashes - matches.old_hashes
+        added_hashes = hashes_new - common_hashes - matches.new_hashes
 
         # ⚠️ UNCHANGED_OFFSET_OLD に渡す前に common_hashes を除外する。
-        # matched_old_hashes_by_offset は common_hashes と重なりうる——NEW側は
-        # unmatched_new 由来のため構造上重ならないのに対し、OLD側は「未一致NEW要素を
-        # 平行移動した先」が common なOLD要素の位置と偶然一致することがある。
-        # 除外しないと UNCHANGED と UNCHANGED_OFFSET_OLD に同じ図形が二重に描かれる。
-        unchanged_offset_old_hashes = matched_old_hashes_by_offset - common_hashes
+        # matches.old_hashes は common_hashes と重なりうる——NEW側は未一致の図形だけから作るので構造上
+        # 重ならないのに対し、OLD側は「未一致のNEW図形を平行移動した先」が一致済みのOLD図形の位置と
+        # 偶然一致することがある。除外しないと UNCHANGED と UNCHANGED_OFFSET_OLD に同じ図形が二重に描かれる。
+        unchanged_offset_old_hashes = matches.old_hashes - common_hashes
 
-        # ペーパースペース（ICADSX Layout）はモデル空間とは別に突き合わせる（署名の辞書を空間ごとに
-        # 分けるので、モデル空間の図形と一致と判定されることは無い）。オフセット補正はしない。
-        # 旧・新のどちらにも無ければ paper=None で、出力・件数は従来と同じ
-        paper = None
-        paper_deleted_count = paper_added_count = paper_unchanged_count = 0
-        if paper_entities_old is not None or paper_entities_new is not None:
-            paper_old = paper_entities_old or {}
-            paper_new = paper_entities_new or {}
-            paper_hashes_old = set(paper_old.keys())
-            paper_hashes_new = set(paper_new.keys())
-            paper_common = paper_hashes_old & paper_hashes_new
-            paper_deleted = paper_hashes_old - paper_hashes_new
-            paper_added = paper_hashes_new - paper_hashes_old
-            paper_deleted_count = len(paper_deleted)
-            paper_added_count = len(paper_added)
-            paper_unchanged_count = len(paper_common)
-            # ビューポートの変更（compare_viewport_changes=True のときだけ。既定は False＝窓は比べず、新図面の窓を写すだけ。
-            # 旧・新の両方に窓があるときだけ比べる。件数には数えず、出力にだけ書く）。
-            # 補正値は旧＝新＋補正値の向き（自動検出と手動の offset_new）
-            viewport_changes = []
-            if compare_viewport_changes and paper_setup_old is not None and paper_setup_new is not None:
-                viewport_offsets = [tuple(info['offset']) for info in detected_offsets_info]
-                if has_offset:
-                    viewport_offsets.append(tuple(offset_new))
-                viewport_changes = compare_viewports(
-                    paper_setup_old.get('viewports', []), paper_setup_new.get('viewports', []),
-                    viewport_offsets, tolerance)
-            paper = {
-                'entities_old': paper_old, 'entities_new': paper_new,
-                'deleted': paper_deleted, 'added': paper_added, 'common': paper_common,
-                # ページ設定・ビューポートは新図面にあれば新図面から、無ければ旧図面から
-                'setup': paper_setup_new if paper_setup_new is not None else paper_setup_old,
-                'viewport_changes': viewport_changes,
-            }
+        paper, paper_deleted_count, paper_added_count, paper_unchanged_count = _compare_paper_space(
+            loaded_old, loaded_new, matches.detected, offset_new, has_offset,
+            compare_viewport_changes, tolerance)
 
-        # エンティティ数を計算（ペーパースペースの件数は今の列に合算する。
-        # オフセット系の件数にはペーパースペースを含めない）
+        # 件数。ペーパースペースの件数は今の列に合算する（オフセット系の件数には含めない）
         deleted_count = len(deleted_hashes) + paper_deleted_count
         added_count = len(added_hashes) + paper_added_count
         unchanged_count = len(common_hashes) + paper_unchanged_count
-        unchanged_offset_count = len(offset_matched_new_hashes)  # UNCHANGED_OFFSET_NEW件数
+        unchanged_offset_count = len(matches.new_hashes)  # UNCHANGED_OFFSET_NEW件数
         unchanged_offset_old_count = len(unchanged_offset_old_hashes)  # UNCHANGED_OFFSET_OLD件数
         diff_count = deleted_count + added_count
         total_count = deleted_count + added_count + unchanged_count + unchanged_offset_count
@@ -2196,39 +2269,23 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
             'diff_entities': diff_count,
             'total_entities': total_count,
             'total_old_entities': total_old_count,
-            'detected_offsets': detected_offsets_info,
-            'rejected_offset_candidates': rejected_offset_candidates,
+            'detected_offsets': matches.detected,
+            'rejected_offset_candidates': matches.rejected,
         }
 
         # 差分DXFファイル生成
         _notify_progress(progress, STAGE_OUTPUT)
-        success = output_generator.create_diff_dxf(
-            entities_old, entities_new, deleted_hashes, added_hashes, common_hashes, output_file,
-            linetype_patterns_old=linetypes_old, linetype_patterns_new=linetypes_new,
+        success = components.output_generator.create_diff_dxf(
+            loaded_old.entities, loaded_new.entities, deleted_hashes, added_hashes, common_hashes, output_file,
+            linetype_patterns_old=loaded_old.linetypes, linetype_patterns_new=loaded_new.linetypes,
             unchanged_offset_old_hashes=unchanged_offset_old_hashes,
-            unchanged_offset_new_hashes=offset_matched_new_hashes,
+            unchanged_offset_new_hashes=matches.new_hashes,
             paper=paper)
 
-        # メモリ解放: ローカル変数を削除
-        # entities_old/entities_new 等が pair_cache 内でまだ別ペアから参照される場合、
-        # del はこの関数内のローカル名だけを外す（実体は pair_cache 側の参照で
-        # 生き続け、最後の使用後に pair_cache が自分で破棄する。get_or_compute 参照）
-        del entities_old
-        del entities_new
-        del data_old
-        del data_new
-        del locations_old
-        del locations_new
-        del deleted_hashes
-        del added_hashes
-        del common_hashes
-        del offset_matched_new_hashes
-        del matched_old_hashes_by_offset
-        del unchanged_offset_old_hashes
-        del paper
-        del paper_entities_old
-        del paper_entities_new
-        # ガベージコレクションを実行
+        # メモリ解放: 大きな展開結果への参照を手放してから回収する。`pair_cache` が別の組のために
+        # 覚えている分は、ここで手放しても実体が残り、最後の使用後に `pair_cache` が自分で破棄する
+        del loaded_old, loaded_new, matches, paper
+        del deleted_hashes, added_hashes, common_hashes, unchanged_offset_old_hashes
         gc.collect()
 
         return success, entity_counts if success else None
@@ -2257,12 +2314,9 @@ def count_entities_in_dxf_file(file_path: str, tolerance: float = 0.05,
         Optional[int]: エンティティ数。読み込み失敗時は None。
     """
     try:
-        tolerance_config = ToleranceConfig(tolerance)
-        transformer = CoordinateTransformer(tolerance_config, debug=False)
-        expander = EntityExpander(transformer, debug=False, global_offset=None)
-        signature_generator = SignatureGenerator(transformer, debug=False,
-                                                 ignore_color=ignore_color_only_changes)
-        diff_analyzer = DiffAnalyzer(signature_generator, debug=False)
+        components = _build_components(tolerance, ignore_color_only_changes)
+        diff_analyzer = components.diff_analyzer
+        expander = _new_expander(components.transformer)
 
         doc = ezdxf.readfile(file_path)
         entities, _, _, _ = diff_analyzer.extract_entities_from_doc(doc, "OLD", expander)
@@ -2327,18 +2381,13 @@ def generate_all_added_dxf(file_path: str, output_file: str, tolerance: float = 
         Tuple[bool, Optional[int]]: (成功フラグ, エンティティ数。失敗時は None)
     """
     try:
-        tolerance_config = ToleranceConfig(tolerance)
-        transformer = CoordinateTransformer(tolerance_config, debug=False)
-        expander = EntityExpander(transformer, debug=False, global_offset=None)
-        signature_generator = SignatureGenerator(transformer, debug=False,
-                                                 ignore_color=ignore_color_only_changes)
-        diff_analyzer = DiffAnalyzer(signature_generator, debug=False)
-        layer_config = LayerConfig(deleted_color, added_color, unchanged_color,
-                                    unchanged_offset_old_color, unchanged_offset_new_color)
-        output_generator = OutputGenerator(transformer, layer_config, debug=False)
+        components = _build_components(
+            tolerance, ignore_color_only_changes,
+            (deleted_color, added_color, unchanged_color, unchanged_offset_old_color, unchanged_offset_new_color))
+        expander = _new_expander(components.transformer)
 
-        doc = (doc_loader or ezdxf.readfile)(file_path)
-        entities, _, _, linetypes = diff_analyzer.extract_entities_from_doc(doc, "NEW", expander)
+        loaded = _load_drawing(file_path, "NEW", expander, components.diff_analyzer, doc_loader)
+        entities = loaded.entities
 
         added_hashes = set(entities.keys())
         count = len(added_hashes)
@@ -2346,23 +2395,20 @@ def generate_all_added_dxf(file_path: str, output_file: str, tolerance: float = 
         # ペーパースペース（ICADSX Layout）があれば、その図形も全部 ADDED として出す
         # （ページ設定・ビューポートはこの図面から。件数は count_entities_in_dxf_file() と同じ）
         paper = None
-        paper_layout = get_paper_layout(doc)
-        if paper_layout is not None:
-            paper_entities, _, _, _ = diff_analyzer.extract_entities_from_doc(
-                doc, "NEW", expander, layout=paper_layout)
-            paper_added = set(paper_entities.keys())
+        if loaded.paper_entities is not None:
+            paper_added = set(loaded.paper_entities.keys())
             count += len(paper_added)
             paper = {
-                'entities_old': {}, 'entities_new': paper_entities,
+                'entities_old': {}, 'entities_new': loaded.paper_entities,
                 'deleted': set(), 'added': paper_added, 'common': set(),
-                'setup': extract_paper_setup(paper_layout),
+                'setup': loaded.paper_setup,
             }
-        del doc
 
-        success = output_generator.create_diff_dxf(
+        success = components.output_generator.create_diff_dxf(
             {}, entities, set(), added_hashes, set(), output_file,
-            linetype_patterns_old=None, linetype_patterns_new=linetypes, paper=paper)
+            linetype_patterns_old=None, linetype_patterns_new=loaded.linetypes, paper=paper)
 
+        del loaded
         del entities
         del added_hashes
         gc.collect()
