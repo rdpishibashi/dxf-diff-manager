@@ -115,25 +115,71 @@ class ToleranceConfig:
             return self.coordinate_tolerance
 
 
+def _normalize_decimal(value: float, tolerance: float) -> float:
+    """座標を許容誤差の格子に丸める（Decimal の計算。丸めの**正**で、遅い）。
+
+    `CoordinateTransformer.normalize_coordinate_precise()` の速い計算が迷うときの行き先であり、
+    速い計算の一致を確かめるテスト（`tests/unit/test_normalize_coordinate.py`）の基準でもある。
+    """
+    if tolerance <= 0:
+        return value
+
+    try:
+        decimal_value = Decimal(str(value))
+        decimal_tolerance = Decimal(str(tolerance))
+        normalized = (decimal_value / decimal_tolerance).quantize(Decimal('1')) * decimal_tolerance
+        return float(normalized)
+    except Exception:
+        return round(value / tolerance) * tolerance
+
+
+# 丸めの速い計算が float の割り算の結果を信用する範囲。四捨五入の境目（小数部が 0.5）からこれ以内、
+# または |value / tolerance| がこれを超えるときは _normalize_decimal に任せる。
+# float の割り算の誤差（相対 1e-16 程度。座標 ±6万・許容誤差 0.0017 でも絶対 1e-8 程度）より十分大きい。
+_NORMALIZE_HALF_MARGIN = 1e-6
+_NORMALIZE_MAX_QUOTIENT = 1e12
+
+# 許容誤差 → (10進の仮数, 指数)。float(f"{n * 仮数}e{指数}") が float(Decimal(n) * Decimal(str(tolerance))) と同じ値になる。
+_tolerance_decimal_parts: Dict[float, Tuple[int, int]] = {}
+
+
 class CoordinateTransformer:
     """座標変換専用クラス"""
-    
+
     def __init__(self, tolerance_config: ToleranceConfig, debug: bool = False):
         self.tolerance_config = tolerance_config
         self.debug = debug
-        
+
     def normalize_coordinate_precise(self, value: float, tolerance: float) -> float:
-        """高精度座標正規化"""
+        """高精度座標正規化（`_normalize_decimal` と repr まで同じ値を返す高速版）。
+
+        大半の値は float の割り算で格子の番号 n を決め、許容誤差の10進表現との整数の積から結果を作る。
+        四捨五入の境目に近い値・巨大な値・数値でない値は `_normalize_decimal` に任せる。
+        """
         if tolerance <= 0:
             return value
-        
+
         try:
-            decimal_value = Decimal(str(value))
-            decimal_tolerance = Decimal(str(tolerance))
-            normalized = (decimal_value / decimal_tolerance).quantize(Decimal('1')) * decimal_tolerance
-            return float(normalized)
+            quotient = value / tolerance
+            if not math.isfinite(quotient) or abs(quotient) > _NORMALIZE_MAX_QUOTIENT:
+                return _normalize_decimal(value, tolerance)
+            floor = math.floor(quotient)
+            fraction = quotient - floor
+            if abs(fraction - 0.5) < _NORMALIZE_HALF_MARGIN:
+                return _normalize_decimal(value, tolerance)
+            n = floor + 1 if fraction > 0.5 else floor
+            if n == 0:
+                # Decimal は負の値の丸めで -0 を返す（署名の文字列に -0.0 と出るので合わせる）
+                negative = quotient < 0 or (quotient == 0 and math.copysign(1.0, value) < 0)
+                return -0.0 if negative else 0.0
+            parts = _tolerance_decimal_parts.get(tolerance)
+            if parts is None:
+                sign, digits, exponent = Decimal(str(tolerance)).as_tuple()
+                mantissa = int(''.join(map(str, digits))) * (-1 if sign else 1)
+                parts = _tolerance_decimal_parts[tolerance] = (mantissa, exponent)
+            return float(f"{n * parts[0]}e{parts[1]}")
         except Exception:
-            return round(value / tolerance) * tolerance
+            return _normalize_decimal(value, tolerance)
     
     def normalize_coordinate_with_context(self, coord: Any, entity_type: str, 
                                         attribute: str = None) -> Any:
