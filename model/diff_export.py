@@ -25,6 +25,9 @@ from .label_diff import (
 )
 from .label_classifier import is_ref_designator_label
 from .pairing import get_brand_new_drawing_pairs
+from .progress_eta import (
+    EtaItem, EtaTracker, KIND_NEW_ONLY, DETECT_REF_CANDIDATES, STAGE_LABELS_KEY, STAGE_NEW_ONLY,
+)
 from .master_ledger import (
     update_parent_child_master, save_master_to_bytes,
     update_drawing_list, parse_master_filename,
@@ -32,6 +35,14 @@ from .master_ledger import (
 from config import diff_config, label_filter_config, extraction_config
 
 DIFF_LABELS_FILENAME = "diff_labels.xlsx"
+
+
+def _file_size(path):
+    """ファイルの大きさ（バイト）。読めなければ 0（処理時間の目安の入力にだけ使う）。"""
+    try:
+        return os.path.getsize(path) if path else 0
+    except OSError:
+        return 0
 
 
 MARK_DEFINED = 'DEF'
@@ -98,7 +109,7 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
                     step1_mode=None,
                     source_drawing_numbers=None, dest_drawing_numbers=None,
                     drawing_list_df=None, label_only=False, offset_detection=None,
-                    master_index=None):
+                    master_index=None, eta_callback=None, speed=1.0):
     """
     ペアリストに基づいて差分DXFファイルを作成し、ZIPアーカイブを生成
 
@@ -148,6 +159,12 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
         master_index: 機器符号一覧の索引（`designator_master.DesignatorMasterIndex`。
             `contains(label)` を持つもの）。diff_labels.xlsx の「機器符号候補」列で
             一覧にあるラベルを 'DEF' にする。None（鍵なし等）なら 'CAN'／空欄のみ。
+        eta_callback: 段階と残り時間の目安の文面（2行のテキスト）を受け取る関数（省略可。画面の
+            `st.empty().text` を渡す）。None なら何もしない（従来と同じ。結果は変わらない）。
+            `progress_callback`（組の単位の進捗）とは別で、画面はどちらか一方だけを渡す
+            （1つの表示欄に2者が書かない）。文面の作り方は model/progress_eta.py。
+        speed: 速さの物差し（`progress_eta.measure_speed_factor()` の値。基準の PC で 1.0）。
+            目安の上限を伸び縮みさせる。eta_callback が None なら使わない。
 
     Returns:
         tuple: (zip_data, results, diff_labels_excel, master_df, drawing_list_df)
@@ -181,6 +198,38 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
     complete_pairs = [p for p in pairs if p['status'] == 'complete']
     total_pairs = len(complete_pairs)
 
+    # 完全新規図面（流用元の参照がない図面）。DXF を出力するのは complete_pairs のループの後だが、
+    # 処理時間の目安（全体の残り）を出すためにここで求める（結果は同じ。`pairs` は変更しない）
+    brand_new_pairs = get_brand_new_drawing_pairs(
+        pairs, step1_mode,
+        source_drawing_numbers=source_drawing_numbers,
+        dest_drawing_numbers=dest_drawing_numbers,
+    ) if step1_mode else []
+
+    # 処理時間の目安（eta_callback があるときだけ）。items は complete_pairs の順に続けて、
+    # DXF のある完全新規図面。
+    eta_tracker = None
+    brand_new_eta_index = {}
+    if eta_callback is not None:
+        eta_items = []
+        for pair in complete_pairs:
+            eta_items.append(EtaItem(
+                label=f"{pair['main_drawing']} vs {pair['source_drawing']}",
+                old_bytes=_file_size(pair['source_file_info'].get('temp_path')),
+                new_bytes=_file_size(pair['main_file_info'].get('temp_path')),
+                offset_detection=offset_detection is not None,
+                max_candidates=(offset_detection.max_candidates if offset_detection is not None
+                                else DETECT_REF_CANDIDATES),
+            ))
+        for pair in brand_new_pairs:
+            temp_path = (pair.get('main_file_info') or {}).get('temp_path')
+            if not temp_path:
+                continue
+            brand_new_eta_index[id(pair)] = len(eta_items)
+            eta_items.append(EtaItem(label=str(pair.get('main_drawing')), old_bytes=0,
+                                     new_bytes=_file_size(temp_path), kind=KIND_NEW_ONLY))
+        eta_tracker = EtaTracker(eta_items, eta_callback, speed=speed)
+
     # 同じファイルが複数ペアの基準/比較対象として再利用される場合（RevUp/流用
     # チェーンで同じ親図面が複数の子の流用元になる等）の再解析を避けるキャッシュ。
     # 2026-09-18、和集合型オフセット補正の組み込みに伴い、OLD側・NEW側とも
@@ -210,6 +259,10 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
 
             change_rows = []
             change_label_count = 0
+
+            if eta_tracker is not None:
+                eta_tracker.begin_item(index - 1)
+                eta_tracker.stage(STAGE_LABELS_KEY)
 
             extra_info = {'labels_new': [], 'invalid_ref_designators': []}
             try:
@@ -279,6 +332,7 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
                     pair_cache=pair_cache,
                     ignore_color_only_changes=ignore_color_only_changes,
                     offset_detection=offset_detection,
+                    progress=eta_tracker.stage if eta_tracker is not None else None,
                 )
 
                 if success:
@@ -324,6 +378,9 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
                 except Exception:
                     pass
 
+            if eta_tracker is not None:
+                eta_tracker.end_item()
+
             if progress_callback:
                 progress_callback(index, total_pairs, f"{main_drawing} vs {source_drawing} 処理完了")
 
@@ -335,11 +392,7 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
         # エンティティ数は generate_all_added_dxf() が返す値をそのまま使う
         # （count_entities_in_dxf_file() と同じ抽出経路・重複排除のため、台帳の
         # Added/Total Entities の値は変わらない）。
-        brand_new_pairs = get_brand_new_drawing_pairs(
-            pairs, step1_mode,
-            source_drawing_numbers=source_drawing_numbers,
-            dest_drawing_numbers=dest_drawing_numbers,
-        ) if step1_mode else []
+        # （brand_new_pairs は処理時間の目安のため、関数の先頭で求めてある）
         brand_new_with_counts = []
         for pair in brand_new_pairs:
             main_drawing = pair.get('main_drawing')
@@ -349,6 +402,9 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
 
             output_filename = f"{main_drawing}_vs_none.dxf"
             temp_output = tempfile.NamedTemporaryFile(delete=False, suffix=".dxf").name
+            if eta_tracker is not None:
+                eta_tracker.begin_item(brand_new_eta_index[id(pair)])
+                eta_tracker.stage(STAGE_NEW_ONLY)
             try:
                 success, count = generate_all_added_dxf(
                     file_info['temp_path'], temp_output,
@@ -367,6 +423,8 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
                 report_error(f"完全新規図面のDXF作成中にエラーが発生しました ({main_drawing}): {str(e)}")
                 continue
             finally:
+                if eta_tracker is not None:
+                    eta_tracker.end_item()
                 try:
                     os.unlink(temp_output)
                 except Exception:
@@ -451,6 +509,9 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
             })
 
             brand_new_with_counts.append(pair_with_counts)
+
+        if eta_tracker is not None:
+            eta_tracker.begin_finalize()
 
         # 図面管理台帳を結果で更新（エンティティ数を含む）
         if master_df is not None:

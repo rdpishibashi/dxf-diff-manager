@@ -36,6 +36,7 @@ from model.master_ledger import (
 from model.clock import now_jst
 from model.diff_export import create_diff_zip, DIFF_LABELS_FILENAME
 from model.offset_detector import OffsetDetectionConfig
+from model.progress_eta import measure_speed_factor
 from model.dxf_preview import (AUTO_LAYOUT, SPACE_LABELS, SPACE_PAPER_LABEL, SPACE_PAPER_NOTE, SPACE_WIDGET_LABEL,
                                build_viewer_html, layout_for_space, render_drawing_svg, render_layers_svg)
 from model.pdf_preview import render_pdf_svg, build_pdf_viewer_html, DEFAULT_MAX_PAGES
@@ -1636,10 +1637,9 @@ def render_step3_diff(complete_pairs):
                 # spinner の表示後に作る（他プロジェクトと同じ。_status_placeholder_after_spinner 参照）
                 status_placeholder = _status_placeholder_after_spinner()
 
-                def diff_progress(current, total, message):
-                    status_placeholder.text(f"{message}（{current}/{total}組）")
-
                 try:
+                    # 処理時間の目安（段階と残り時間。model/progress_eta.py）。速さの物差しは約 0.03 秒で測る
+                    eta_speed = measure_speed_factor()
                     step1_mode = st.session_state.step1_mode
                     master_index, master_index_status = _resolve_master_index()
                     zip_data, results, diff_labels_excel, updated_master, updated_drawing_list = create_diff_zip(
@@ -1653,7 +1653,8 @@ def render_step3_diff(complete_pairs):
                         unchanged_offset_old_color=unchanged_offset_old_color,
                         unchanged_offset_new_color=unchanged_offset_new_color,
                         diff_label_patterns=diff_label_patterns,
-                        progress_callback=diff_progress,
+                        eta_callback=status_placeholder.text,
+                        speed=eta_speed,
                         on_error=st.error,
                         ignore_moved_labels=ignore_moved_labels,
                         ignore_color_only_changes=ignore_color_only_changes,
