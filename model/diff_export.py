@@ -12,6 +12,8 @@ import tempfile
 import zipfile
 from io import BytesIO
 
+import ezdxf
+
 from .compare_dxf import (
     compare_dxf_files_and_generate_dxf, generate_all_added_dxf, PairFileCache,
 )
@@ -35,6 +37,36 @@ from .master_ledger import (
 from config import diff_config, label_filter_config, extraction_config
 
 DIFF_LABELS_FILENAME = "diff_labels.xlsx"
+
+
+class _PairDocs:
+    """1組（または完全新規図面1件）の処理で、同じ DXF を1回だけ読むための入れ物。
+
+    ラベル比較（`label_diff`）・寸法値の抽出（`extra_labels`）・差分比較（`compare_dxf`）は、
+    どれも同じ DXF を `ezdxf.readfile` で読んでいた。大きな図面では読み込みに約1.4秒・メモリ約100 MB
+    かかるので、各処理の `doc_loader` に `get`／`take` を渡して共有する。共有する文書は読み取りのみ。
+    読めないファイルは例外のまま（覚えない）で、呼び出し側が従来どおりのエラー処理をする。
+    """
+
+    def __init__(self):
+        self._docs = {}
+
+    def get(self, path):
+        """読んで覚えておく（2回目からは覚えた文書を返す）。"""
+        doc = self._docs.get(path)
+        if doc is None:
+            doc = ezdxf.readfile(path)
+            self._docs[path] = doc
+        return doc
+
+    def take(self, path):
+        """覚えていれば取り出して忘れる（最後の使用者用。比較は展開したら文書を手放す作りのため）。
+        覚えていなければ読む（覚えない）。"""
+        doc = self._docs.pop(path, None)
+        return doc if doc is not None else ezdxf.readfile(path)
+
+    def clear(self):
+        self._docs.clear()
 
 
 def _file_size(path):
@@ -243,6 +275,8 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
     )
     pair_cache = PairFileCache(pair_cache_keys)
 
+    pair_docs = _PairDocs()
+
     with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
 
         for index, pair in enumerate(complete_pairs, start=1):
@@ -274,6 +308,7 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
                     ignore_moved_labels=ignore_moved_labels,
                     new_file_original_name=pair.get('main_file_info', {}).get('filename'),
                     label_only=label_only,
+                    doc_loader=pair_docs.get,
                 )
                 change_rows = filter_change_rows_by_patterns(change_rows, diff_label_patterns)
                 change_label_count = len(change_rows)
@@ -333,6 +368,7 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
                     ignore_color_only_changes=ignore_color_only_changes,
                     offset_detection=offset_detection,
                     progress=eta_tracker.stage if eta_tracker is not None else None,
+                    doc_loader=pair_docs.take,
                 )
 
                 if success:
@@ -373,6 +409,7 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
                     'change_label_count': change_label_count
                 })
             finally:
+                pair_docs.clear()
                 try:
                     os.unlink(temp_output)
                 except Exception:
@@ -395,6 +432,7 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
         # （brand_new_pairs は処理時間の目安のため、関数の先頭で求めてある）
         brand_new_with_counts = []
         for pair in brand_new_pairs:
+            pair_docs.clear()  # 前の図面の文書を手放す（途中の continue でも残さない）
             main_drawing = pair.get('main_drawing')
             file_info = pair.get('main_file_info')
             if not file_info or not file_info.get('temp_path'):
@@ -415,6 +453,7 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
                     unchanged_offset_old_color=unchanged_offset_old_color,
                     unchanged_offset_new_color=unchanged_offset_new_color,
                     ignore_color_only_changes=ignore_color_only_changes,
+                    doc_loader=pair_docs.get,
                 )
                 if not success or count is None:
                     continue
@@ -448,18 +487,27 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
             # 避けられる）。完全新規図面は比較対象が無いため、diff_labels.xlsx には
             # New側のみのラベル一覧をシートとして出力する（2026-09 追加。Old側は
             # 常に空になる仕様）。
+            # DXF は generate_all_added_dxf() が読んだ文書を共有する（読めなかったときは doc=None で、
+            # 従来どおり extract_labels() が自分で読んで失敗する）。
             try:
+                try:
+                    brand_new_doc = pair_docs.get(file_info['temp_path'])
+                except Exception:
+                    brand_new_doc = None
                 labels, info_new = extract_labels(
                     file_info['temp_path'],
                     include_coordinates=True,
                     extract_title_option=True,
                     extract_drawing_numbers_option=True,
                     original_filename=file_info.get('filename'),
+                    doc=brand_new_doc,
                 )
                 # 寸法値・属性値もラベルに足す（ペア比較の `label_diff._load_labels_with_cache()` と同じ）
-                labels = list(labels) + extract_extra_labels(file_info['temp_path'])
+                labels = list(labels) + extract_extra_labels(file_info['temp_path'], doc=brand_new_doc)
             except Exception:
                 labels, info_new = [], {}
+            brand_new_doc = None
+            pair_docs.clear()
 
             # 方式C（pair_list）はファイル名のみで図番を識別し DXF 解析を行わない
             # （_extract_by_filename）ため、main_file_info に title/subtitle が
@@ -509,6 +557,8 @@ def create_diff_zip(pairs, master_df=None, master_filename=None, tolerance=None,
             })
 
             brand_new_with_counts.append(pair_with_counts)
+
+        pair_docs.clear()
 
         if eta_tracker is not None:
             eta_tracker.begin_finalize()

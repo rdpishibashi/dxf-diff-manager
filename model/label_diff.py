@@ -26,8 +26,14 @@ def _load_labels_with_cache(
     filter_non_parts: bool = False,
     validate_ref_designators: bool = False,
     original_filename: Optional[str] = None,
+    doc_loader=None,
 ):
     """キャッシュを利用してラベルを読み込む。(labels, info) を返す。
+
+    `doc_loader(file_path)` を渡すと、キャッシュに当たらなかったときだけそれで文書（`ezdxf` の
+    `Drawing`）を得て、ラベル抽出と寸法値・属性値の抽出に同じ文書を使う（同じファイルを2回読まない。
+    文書は読み取りのみ）。`doc_loader` が例外を出したら `doc=None` で続ける（読めないファイルの
+    エラーは、従来どおり `extract_labels()` が自分で読んで報告する）。
 
     extract_drawing_numbers_option=True を渡すことで、同一図番を持つ複数の
     タイトルブロックが1ファイル内に存在する図面（例: 複数シートを1つの
@@ -41,6 +47,12 @@ def _load_labels_with_cache(
     if label_cache is not None and cache_key in label_cache:
         return label_cache[cache_key]
 
+    doc = None
+    if doc_loader is not None:
+        try:
+            doc = doc_loader(file_path)
+        except Exception:
+            doc = None
     labels, info = extract_labels(
         file_path,
         filter_non_parts=filter_non_parts,
@@ -50,12 +62,13 @@ def _load_labels_with_cache(
         extract_title_option=True,
         extract_drawing_numbers_option=True,
         original_filename=original_filename,
+        doc=doc,
     )
     # 寸法値と属性値（ブロックの ATTRIB）も差分の対象にする（差分DXFに出る文字と Excel を合わせる。
     # `extract_labels()` は TEXT／MTEXT だけを見るため別に足す。→ `extra_labels.py`）。
     # 機器符号以外を除く指定（filter_non_parts）のときは、部品ではないので足さない。
     if not filter_non_parts:
-        labels = list(labels) + extract_extra_labels(file_path)
+        labels = list(labels) + extract_extra_labels(file_path, doc=doc)
     result = (labels, info)
     if label_cache is not None:
         label_cache[cache_key] = result
@@ -98,6 +111,7 @@ def compute_label_differences(
     ignore_moved_labels: bool = False,
     new_file_original_name: Optional[str] = None,
     label_only: bool = False,
+    doc_loader=None,
 ):
     """
     ラベルを抽出（ブロック展開を含む）し、変更候補・未変更候補を計算する。
@@ -118,6 +132,9 @@ def compute_label_differences(
             常に None（呼び出し元が Excel 出力時に空欄として扱う）。「☆」を含む
             ラベルを常に変更候補として残す reclassify_moved_labels の例外規則も
             働かない（座標を見ないため、そもそも「移動」という概念が発生しない）。
+        doc_loader: `doc_loader(file_path)` で文書（`ezdxf` の `Drawing`）を得る関数（省略可）。
+            キャッシュに当たらなかったファイルだけ呼ばれ、ラベル抽出と寸法値・属性値の抽出で
+            同じ文書を使う（`_load_labels_with_cache()` 参照）。None なら従来どおり各抽出が読む。
 
     Returns
     -------
@@ -128,9 +145,10 @@ def compute_label_differences(
     """
     labels_new, info_new = _load_labels_with_cache(
         new_file, label_cache, filter_non_parts, validate_ref_designators,
-        original_filename=new_file_original_name,
+        original_filename=new_file_original_name, doc_loader=doc_loader,
     )
-    labels_old, _ = _load_labels_with_cache(old_file, label_cache, filter_non_parts, False)
+    labels_old, _ = _load_labels_with_cache(old_file, label_cache, filter_non_parts, False,
+                                            doc_loader=doc_loader)
 
     if label_only:
         change_rows, unchanged_entries = find_label_change_pairs_ignoring_coordinates(

@@ -1918,7 +1918,8 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
                                        ignore_color_only_changes: bool = False,
                                        offset_detection: Optional[OffsetDetectionConfig] = None,
                                        compare_viewport_changes: bool = False,
-                                       progress=None) -> Tuple[bool, Optional[Dict[str, Any]]]:
+                                       progress=None,
+                                       doc_loader=None) -> Tuple[bool, Optional[Dict[str, Any]]]:
     """
     DXFファイル比較メイン処理（Streamlit用インターフェース）
 
@@ -1981,6 +1982,11 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
             STAGE_DETECT だけ done=済んだ候補数・total=候補の総数が入る）。通知は比較の結果
             （entity_counts・差分DXFの中身）に一切影響しない。通知の例外は握りつぶす
             （_notify_progress 参照）。
+        doc_loader: `doc_loader(file_path)` で文書（`ezdxf` の `Drawing`）を得る関数（オプション。
+            2026-12-17 追加）。None なら `ezdxf.readfile` で読む。呼び出し側が同じファイルを
+            ラベル抽出などでも使うとき、読み込みを1回にするために渡す。渡された文書は
+            **読み取りのみ**で、書き換えない（比較の結果は `doc_loader` の有無で変わらない）。
+            DXF-visual-diff は渡さない。
 
     Returns:
         Tuple[bool, Optional[Dict[str, Any]]]: (成功フラグ, エンティティ数情報)
@@ -2027,7 +2033,7 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
             """モデル空間の4要素に加えて、ペーパースペース（ICADSX Layout）の
             (署名→エンティティの辞書, ページ設定とビューポート) を返す（6要素。
             ペーパースペースが無ければ最後の2つは None）。"""
-            doc = ezdxf.readfile(file_path)
+            doc = (doc_loader or ezdxf.readfile)(file_path)
             result = diff_analyzer.extract_entities_from_doc(doc, doc_label, expander)
             paper_layout = get_paper_layout(doc)
             if paper_layout is not None:
@@ -2286,7 +2292,8 @@ def generate_all_added_dxf(file_path: str, output_file: str, tolerance: float = 
                            unchanged_color: int = 7,
                            unchanged_offset_old_color: int = 8,
                            unchanged_offset_new_color: int = 9,
-                           ignore_color_only_changes: bool = False) -> Tuple[bool, Optional[int]]:
+                           ignore_color_only_changes: bool = False,
+                           doc_loader=None) -> Tuple[bool, Optional[int]]:
     """
     単一のDXFファイル（比較対象なし）から、全エンティティを ADDED として
     出力する差分DXFファイルを作成する。
@@ -2313,6 +2320,8 @@ def generate_all_added_dxf(file_path: str, output_file: str, tolerance: float = 
             compare_dxf_files_and_generate_dxf() と揃えるために受け取る）
         ignore_color_only_changes: SignatureGenerator の ignore_color に渡す
             （count_entities_in_dxf_file() と同じ定義を保つため揃える）
+        doc_loader: `doc_loader(file_path)` で文書を得る関数（オプション。None なら
+            `ezdxf.readfile`）。文書は読み取りのみ（compare_dxf_files_and_generate_dxf() と同じ）
 
     Returns:
         Tuple[bool, Optional[int]]: (成功フラグ, エンティティ数。失敗時は None)
@@ -2328,7 +2337,7 @@ def generate_all_added_dxf(file_path: str, output_file: str, tolerance: float = 
                                     unchanged_offset_old_color, unchanged_offset_new_color)
         output_generator = OutputGenerator(transformer, layer_config, debug=False)
 
-        doc = ezdxf.readfile(file_path)
+        doc = (doc_loader or ezdxf.readfile)(file_path)
         entities, _, _, linetypes = diff_analyzer.extract_entities_from_doc(doc, "NEW", expander)
 
         added_hashes = set(entities.keys())
