@@ -1287,57 +1287,11 @@ class DiffAnalyzer:
             if 'insert_info' in absolute_entity:
                 entity_data['insert_info'] = absolute_entity['insert_info']
             
-            self._extract_geometry_details(absolute_entity, entity_data)
-            
             return entity_data
             
         except Exception as e:
             logger.warning(f"Error creating entity data: {e}")
             return None
-    
-    def _extract_geometry_details(self, absolute_entity: Dict, entity_data: Dict):
-        """ジオメトリ詳細情報の抽出"""
-        try:
-            entity_type = absolute_entity['dxftype']
-            attrs = absolute_entity['attributes']
-            
-            if entity_type == 'LINE' and 'start' in attrs and 'end' in attrs:
-                start = self.signature_generator.transformer.normalize_coordinate_with_context(
-                    attrs['start'], entity_type)
-                end = self.signature_generator.transformer.normalize_coordinate_with_context(
-                    attrs['end'], entity_type)
-                entity_data['line_geometry'] = {'start': start, 'end': end}
-            
-            elif entity_type == 'CIRCLE' and 'center' in attrs and 'radius' in attrs:
-                center = self.signature_generator.transformer.normalize_coordinate_with_context(
-                    attrs['center'], entity_type)
-                entity_data['circle_geometry'] = {'center': center, 'radius': attrs['radius']}
-            
-            elif entity_type == 'ARC' and 'center' in attrs:
-                center = self.signature_generator.transformer.normalize_coordinate_with_context(
-                    attrs['center'], entity_type)
-                entity_data['arc_geometry'] = {
-                    'center': center, 
-                    'radius': attrs.get('radius', 0),
-                    'start_angle': attrs.get('start_angle', 0), 
-                    'end_angle': attrs.get('end_angle', 0)
-                }
-            
-            elif entity_type == 'ELLIPSE' and 'center' in attrs:
-                center = self.signature_generator.transformer.normalize_coordinate_with_context(
-                    attrs['center'], entity_type)
-                major_axis = self.signature_generator.transformer.normalize_coordinate_with_context(
-                    attrs.get('major_axis', (1, 0, 0)), entity_type)
-                entity_data['ellipse_geometry'] = {
-                    'center': center,
-                    'major_axis': major_axis,
-                    'ratio': attrs.get('ratio', 1.0),
-                    'start_param': attrs.get('start_param', 0.0),
-                    'end_param': attrs.get('end_param', 2 * math.pi)
-                }
-                
-        except Exception:
-            pass
     
     def extract_entities_from_doc(self, doc, doc_label: str, expander: EntityExpander,
                                   layout=None) -> Tuple[Dict[str, List], Dict[str, Dict], Dict[str, Set[str]], Dict[str, Tuple[List[float], str]]]:
