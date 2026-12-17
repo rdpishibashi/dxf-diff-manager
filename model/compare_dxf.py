@@ -54,6 +54,14 @@ VIEWPORT_LAYER_NAME = "VIEWPORTS"
 # ICADSX のビューポートは view_center_point が (0,0) で、どこを映すかを view_target_point で持つ
 VIEWPORT_EXTRA_ATTRIBUTES = ('view_target_point', 'view_direction_vector', 'view_twist_angle',
                              'flags', 'status')
+# ビューポート（窓）の変更を差分として出す（旧・新の両方が PAPER_LAYOUT_NAME を持つときだけ）。
+# 旧・新の窓は用紙上の枠の IoU（重なり÷和）が大きい順に1対1で結ぶ（下限 VIEWPORT_MIN_IOU）。
+# 縮尺の比較は相対誤差、位置・大きさ・映す中心は比較の許容誤差（tolerance）で行う。
+VIEWPORT_MIN_IOU = 0.5
+VIEWPORT_SCALE_RTOL = 1e-3
+# 変更した窓の注記（TEXT）。新の枠の左上から VIEWPORT_NOTE_GAP だけ上に、高さ VIEWPORT_NOTE_HEIGHT で置く
+VIEWPORT_NOTE_HEIGHT = 2.5
+VIEWPORT_NOTE_GAP = 1.0
 # ページ設定として写す属性（layout.dxf_layout.dxf から読む）
 PAGE_SETUP_ATTRIBUTES = ('paper_width', 'paper_height', 'top_margin', 'right_margin',
                          'bottom_margin', 'left_margin', 'plot_origin_x_offset',
@@ -780,6 +788,127 @@ def extract_paper_setup(layout) -> Dict[str, Any]:
                 item[name] = _plain(vdxf.get(name))
         viewports.append(item)
     return {'page': page, 'viewports': viewports}
+
+
+def _viewport_geometry(item: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    """窓（extract_paper_setup() の viewports の1件）の、用紙上の枠・縮尺・映す中心を返す。
+
+    枠 = center ± (width, height)/2（用紙の座標）、縮尺 = height / view_height、
+    映す中心 = view_target_point + view_center_point（x, y。ICADSX は view_center_point が (0,0)）。
+    大きさや view_height が 0 以下・欠けた窓は比べられないので None。
+    """
+    try:
+        cx, cy = item['center'][0], item['center'][1]
+        width, height = float(item['width']), float(item['height'])
+        view_height = float(item['view_height'])
+        if width <= 0 or height <= 0 or view_height <= 0:
+            return None
+        target = item.get('view_target_point') or (0.0, 0.0, 0.0)
+        view_center = item.get('view_center_point') or (0.0, 0.0, 0.0)
+        return {
+            'frame': (cx - width / 2, cy - height / 2, cx + width / 2, cy + height / 2),
+            'scale': height / view_height,
+            'center': (target[0] + view_center[0], target[1] + view_center[1]),
+        }
+    except (KeyError, TypeError, ValueError, IndexError):
+        return None
+
+
+def _frame_iou(a: Tuple[float, float, float, float], b: Tuple[float, float, float, float]) -> float:
+    """2つの枠（x0, y0, x1, y1）の重なり ÷ 和。"""
+    inter_w = max(0.0, min(a[2], b[2]) - max(a[0], b[0]))
+    inter_h = max(0.0, min(a[3], b[3]) - max(a[1], b[1]))
+    inter = inter_w * inter_h
+    union = (a[2] - a[0]) * (a[3] - a[1]) + (b[2] - b[0]) * (b[3] - b[1]) - inter
+    return inter / union if union > 0 else 0.0
+
+
+def compare_viewports(viewports_old: List[Dict[str, Any]], viewports_new: List[Dict[str, Any]],
+                      offsets: List[Tuple[float, float]], tolerance: float) -> List[Dict[str, Any]]:
+    """旧・新の窓を比べ、変更・削除・追加だけを返す（変わらない窓は含めない）。
+
+    対応づけ: 用紙の枠の IoU が大きい順に貪欲に1対1（同点は並び順が小さい方を先に。下限
+    VIEWPORT_MIN_IOU）。結ばれなかった旧の窓は 'old_only'、新の窓は 'new_only'。
+    分類（'changed' の changes に、'縮尺'・'枠'・'範囲' の順で入る）:
+      縮尺: 相対誤差が VIEWPORT_SCALE_RTOL を超えて違う
+      枠: 用紙の枠の4辺のどれかが tolerance を超えて違う
+      範囲: 映す中心が tolerance を超えて違い、かつ、offsets（旧＝新＋補正値の向きの補正値）の
+            どれで動かしても旧の中心と一致しない（図形の移動に窓が追従しただけなら変更としない）
+
+    Returns:
+        [{'kind': 'changed'|'old_only'|'new_only', 'old': 枠 or None, 'new': 枠 or None,
+          'changes': [...], 'scale_old': float, 'scale_new': float}, ...]  旧→新の並び順
+    """
+    geo_old = [(i, _viewport_geometry(v)) for i, v in enumerate(viewports_old)]
+    geo_new = [(i, _viewport_geometry(v)) for i, v in enumerate(viewports_new)]
+    geo_old = [(i, g) for i, g in geo_old if g is not None]
+    geo_new = [(i, g) for i, g in geo_new if g is not None]
+
+    candidates = []
+    for oi, go in geo_old:
+        for ni, gn in geo_new:
+            score = _frame_iou(go['frame'], gn['frame'])
+            if score >= VIEWPORT_MIN_IOU:
+                candidates.append((-score, oi, ni))
+    candidates.sort()
+    used_old, used_new, pairs = set(), set(), {}
+    for _, oi, ni in candidates:
+        if oi in used_old or ni in used_new:
+            continue
+        used_old.add(oi)
+        used_new.add(ni)
+        pairs[oi] = ni
+
+    new_by_index = dict(geo_new)
+    results: List[Dict[str, Any]] = []
+    for oi, go in geo_old:
+        if oi not in pairs:
+            results.append({'kind': 'old_only', 'old': go['frame'], 'new': None, 'changes': [],
+                            'scale_old': go['scale'], 'scale_new': go['scale']})
+            continue
+        gn = new_by_index[pairs[oi]]
+        changes = []
+        if abs(go['scale'] / gn['scale'] - 1) > VIEWPORT_SCALE_RTOL:
+            changes.append('縮尺')
+        if any(abs(a - b) > tolerance for a, b in zip(go['frame'], gn['frame'])):
+            changes.append('枠')
+
+        def _same_center(shift):
+            return (abs(go['center'][0] - (gn['center'][0] + shift[0])) <= tolerance
+                    and abs(go['center'][1] - (gn['center'][1] + shift[1])) <= tolerance)
+
+        if not _same_center((0.0, 0.0)) and not any(_same_center(offset) for offset in offsets):
+            changes.append('範囲')
+        if changes:
+            results.append({'kind': 'changed', 'old': go['frame'], 'new': gn['frame'], 'changes': changes,
+                            'scale_old': go['scale'], 'scale_new': gn['scale']})
+    for ni, gn in geo_new:
+        if ni not in used_new:
+            results.append({'kind': 'new_only', 'old': None, 'new': gn['frame'], 'changes': [],
+                            'scale_old': gn['scale'], 'scale_new': gn['scale']})
+    return results
+
+
+def _format_scale(scale: float) -> str:
+    """縮尺の表記。1 以下は 1:N、1 を超えるときは N:1（N は小数2桁に丸めて末尾の0を除く）。"""
+    def _trim(value):
+        return f"{value:.2f}".rstrip('0').rstrip('.')
+    return f"1:{_trim(1 / scale)}" if scale <= 1 else f"{_trim(scale)}:1"
+
+
+def viewport_note(change: Dict[str, Any]) -> str:
+    """compare_viewports() の1件に添える注記の文字。"""
+    if change['kind'] == 'old_only':
+        return 'ビューポート削除'
+    if change['kind'] == 'new_only':
+        return 'ビューポート追加'
+    parts = []
+    for name in change['changes']:
+        if name == '縮尺':
+            parts.append(f"縮尺 {_format_scale(change['scale_old'])}→{_format_scale(change['scale_new'])}")
+        else:
+            parts.append(name)
+    return 'ビューポート変更: ' + '・'.join(parts)
 
 
 class SignatureGenerator:
@@ -1560,6 +1689,31 @@ class OutputGenerator:
                     viewport.dxf.set(name, item[name])
         return layout
 
+    def _write_viewport_changes(self, layout, changes: List[Dict[str, Any]]):
+        """変わった窓の枠（旧は DELETED・新は ADDED の閉じた LWPOLYLINE）と注記（TEXT）を書く。
+
+        図形の件数・署名の集合には入れない（出力にだけ書く）。色は BYLAYER（color・true_color を
+        設定しない）。注記は、新の枠（無ければ旧の枠）の左上に置く。
+        """
+        deleted_layer = self.layer_config.get_layer_name('DELETED')
+        added_layer = self.layer_config.get_layer_name('ADDED')
+
+        def _frame(frame, layer):
+            x0, y0, x1, y1 = frame
+            layout.add_lwpolyline([(x0, y0), (x1, y0), (x1, y1), (x0, y1)], close=True,
+                                  dxfattribs={'layer': layer})
+
+        for change in changes:
+            if change['old'] is not None:
+                _frame(change['old'], deleted_layer)
+            if change['new'] is not None:
+                _frame(change['new'], added_layer)
+            note_frame = change['new'] if change['new'] is not None else change['old']
+            note_layer = added_layer if change['new'] is not None else deleted_layer
+            text = layout.add_text(viewport_note(change), height=VIEWPORT_NOTE_HEIGHT,
+                                   dxfattribs={'layer': note_layer, 'style': 'Standard'})
+            text.set_placement((note_frame[0], note_frame[3] + VIEWPORT_NOTE_GAP))
+
     def create_diff_dxf(self, entities_old: Dict, entities_new: Dict,
                         deleted_hashes: Set[str], added_hashes: Set[str],
                         common_hashes: Set[str], output_file: str,
@@ -1598,9 +1752,10 @@ class OutputGenerator:
                 作らない（旧図面・新図面のどちらにも無いとき）。dict のキー:
                 'entities_old'・'entities_new'（空間ごとの署名→エンティティの辞書）、
                 'deleted'・'added'・'common'（署名の集合）、
-                'setup'（extract_paper_setup() の結果。新図面にあれば新図面の、無ければ旧図面の）。
+                'setup'（extract_paper_setup() の結果。新図面にあれば新図面の、無ければ旧図面の）、
+                'viewport_changes'（compare_viewports() の結果。無ければ空。件数には数えない）。
                 ペーパースペースの図形も DELETED/ADDED/UNCHANGED の同じレイヤー（BYLAYER）に書き、
-                ページ設定とビューポートは setup から写す。
+                ページ設定とビューポートは setup から写す。変わった窓の枠・注記も書く。
         """
         try:
             # R2018以降でより良いUnicode対応
@@ -1677,6 +1832,7 @@ class OutputGenerator:
                 _write(paper['common'], paper['entities_old'],
                        self.layer_config.get_layer_name('UNCHANGED'),
                        source_linetypes=linetype_patterns_old, target=paper_layout)
+                self._write_viewport_changes(paper_layout, paper.get('viewport_changes', []))
 
             # DXFファイルを保存（UTF-8エンコーディングで日本語テキストを保持）
             new_doc.saveas(output_file)
@@ -1946,11 +2102,22 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
             paper_deleted_count = len(paper_deleted)
             paper_added_count = len(paper_added)
             paper_unchanged_count = len(paper_common)
+            # ビューポートの変更（旧・新の両方に窓があるときだけ比べる。件数には数えず、出力にだけ書く）。
+            # 補正値は旧＝新＋補正値の向き（自動検出と手動の offset_new）
+            viewport_changes = []
+            if paper_setup_old is not None and paper_setup_new is not None:
+                viewport_offsets = [tuple(info['offset']) for info in detected_offsets_info]
+                if has_offset:
+                    viewport_offsets.append(tuple(offset_new))
+                viewport_changes = compare_viewports(
+                    paper_setup_old.get('viewports', []), paper_setup_new.get('viewports', []),
+                    viewport_offsets, tolerance)
             paper = {
                 'entities_old': paper_old, 'entities_new': paper_new,
                 'deleted': paper_deleted, 'added': paper_added, 'common': paper_common,
                 # ページ設定・ビューポートは新図面にあれば新図面から、無ければ旧図面から
                 'setup': paper_setup_new if paper_setup_new is not None else paper_setup_old,
+                'viewport_changes': viewport_changes,
             }
 
         # エンティティ数を計算（ペーパースペースの件数は今の列に合算する。
