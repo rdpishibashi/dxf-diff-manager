@@ -41,6 +41,30 @@ HATCH_PATHS_ATTRIBUTE = 'hatch_paths'
 # （ブロック内の局所座標の単位）。
 HATCH_FLATTEN_DISTANCE = 0.05
 
+# 進み具合の通知（compare_dxf_files_and_generate_dxf の progress 引数）で使う段階のキー。
+# 画面側（model/progress_eta.py の STAGE_LABELS）がこの文字列で文言を引く。
+STAGE_LOAD_OLD = 'load_old'            # 旧図面の読み込み・展開の直前
+STAGE_LOAD_NEW = 'load_new'            # 新図面の読み込み・展開の直前
+STAGE_MATCH = 'match'                  # 署名の突き合わせ（第1パス）の直前
+STAGE_DETECT_PREPARE = 'detect_prepare'  # 補正値の自動検出（detect_offsets）の直前
+STAGE_DETECT = 'detect'                # 補正値の候補の確認中（done=済んだ候補数, total=候補の総数）
+STAGE_OUTPUT = 'output'                # 差分DXFの出力の直前
+
+
+def _notify_progress(progress, stage: str, done: int = 0, total: int = 0) -> None:
+    """進み具合を通知する。progress が None なら何もしない。
+
+    表示側の失敗で比較そのものを失敗させないよう、通知の例外は握りつぶして警告ログだけ残す
+    （Streamlit の停止・再実行は BaseException 派生なので、ここでは止めない）。
+    """
+    if progress is None:
+        return
+    try:
+        progress(stage, done, total)
+    except Exception as e:
+        logger.warning(f"progress callback failed at stage {stage}: {e}")
+
+
 # ペーパースペースの比較（ICADSX の図面）。ICADSX で作られた図面は、図面枠・図面情報・注記を
 # ペーパースペース「ICADSX Layout」に直接持ち、モデル空間の各ビューを VIEWPORT で縮尺を変えて
 # 配置する。比べるペーパースペースはこの1つだけ（dxf_preview.PAPER_LAYOUT_NAME・
@@ -1888,7 +1912,8 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
                                        pair_cache: Optional[PairFileCache] = None,
                                        ignore_color_only_changes: bool = False,
                                        offset_detection: Optional[OffsetDetectionConfig] = None,
-                                       compare_viewport_changes: bool = False) -> Tuple[bool, Optional[Dict[str, Any]]]:
+                                       compare_viewport_changes: bool = False,
+                                       progress=None) -> Tuple[bool, Optional[Dict[str, Any]]]:
     """
     DXFファイル比較メイン処理（Streamlit用インターフェース）
 
@@ -1946,6 +1971,11 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
             （縮尺・枠・範囲）を比べ、変わった窓の枠と注記を用紙に書く（件数には数えない。
             compare_viewports() 参照）。既定は False（2026-12-17 のユーザー決定で、窓は比べず
             新図面の窓を写すだけにした。コードは必要になったとき用に残してある）。
+        progress: 進み具合の通知（オプション。None なら何もしない。2026-12-17 追加）。
+            `progress(stage, done, total)` を段階の変わり目で呼ぶ（stage は STAGE_* の文字列。
+            STAGE_DETECT だけ done=済んだ候補数・total=候補の総数が入る）。通知は比較の結果
+            （entity_counts・差分DXFの中身）に一切影響しない。通知の例外は握りつぶす
+            （_notify_progress 参照）。
 
     Returns:
         Tuple[bool, Optional[Dict[str, Any]]]: (成功フラグ, エンティティ数情報)
@@ -2009,17 +2039,23 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
         # pair_cache がある場合、バッチ内で同じファイルが他のペアにも登場するなら
         # 読み込み・展開済みの結果を再利用する（再利用がないファイルはキャッシュしない）
         if pair_cache is not None:
+            _notify_progress(progress, STAGE_LOAD_OLD)
             (entities_old, data_old, locations_old, linetypes_old,
              paper_entities_old, paper_setup_old) = pair_cache.get_or_compute(
                 (file_old, None), lambda: _load_entities(file_old, "OLD", expander_old))
+            _notify_progress(progress, STAGE_LOAD_NEW)
             (entities_new, data_new, locations_new, linetypes_new,
              paper_entities_new, paper_setup_new) = pair_cache.get_or_compute(
                 (file_new, None), lambda: _load_entities(file_new, "NEW", expander_new))
         else:
+            _notify_progress(progress, STAGE_LOAD_OLD)
             (entities_old, data_old, locations_old, linetypes_old,
              paper_entities_old, paper_setup_old) = _load_entities(file_old, "OLD", expander_old)
+            _notify_progress(progress, STAGE_LOAD_NEW)
             (entities_new, data_new, locations_new, linetypes_new,
              paper_entities_new, paper_setup_new) = _load_entities(file_new, "NEW", expander_new)
+
+        _notify_progress(progress, STAGE_MATCH)
 
         # 差分計算（第1パス: オフセット無しでの完全一致）
         hashes_old = set(entities_old.keys())
@@ -2060,6 +2096,7 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
             unmatched_old_for_detection = hashes_old - common_hashes - matched_old_hashes_by_offset
             unmatched_new_for_detection = hashes_new - common_hashes - offset_matched_new_hashes
 
+            _notify_progress(progress, STAGE_DETECT_PREPARE)
             detected, rejected_offset_candidates = detect_offsets(
                 entities_old, entities_new,
                 unmatched_old_for_detection, unmatched_new_for_detection, hashes_old,
@@ -2069,6 +2106,8 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
                 translate_fn=translate_absolute_entity,
                 tolerance=tolerance,
                 config=offset_detection,
+                progress=(None if progress is None else
+                          (lambda done, total: _notify_progress(progress, STAGE_DETECT, done, total))),
             )
             for detected_offset in detected:
                 offset_matched_new_hashes |= detected_offset.matched_new_hashes
@@ -2151,6 +2190,7 @@ def compare_dxf_files_and_generate_dxf(file_old: str, file_new: str, output_file
         }
 
         # 差分DXFファイル生成
+        _notify_progress(progress, STAGE_OUTPUT)
         success = output_generator.create_diff_dxf(
             entities_old, entities_new, deleted_hashes, added_hashes, common_hashes, output_file,
             linetype_patterns_old=linetypes_old, linetype_patterns_new=linetypes_new,

@@ -178,7 +178,8 @@ def detect_offsets(entities_old: Dict, entities_new: Dict,
                     entity_data_fn: Callable[[Dict], Optional[Dict]],
                     translate_fn: Callable[[Dict, Tuple[float, float]], Dict],
                     tolerance: float,
-                    config: OffsetDetectionConfig) -> Tuple[List[DetectedOffset], int]:
+                    config: OffsetDetectionConfig,
+                    progress: Optional[Callable[[int, int], None]] = None) -> Tuple[List[DetectedOffset], int]:
     """複数のオフセット補正値を自動検出する。
 
     Args:
@@ -197,6 +198,10 @@ def detect_offsets(entities_old: Dict, entities_new: Dict,
             （translate_absolute_entity 相当）
         tolerance: 座標の量子化単位
         config: しきい値設定
+        progress: 進み具合の通知（省略可。None なら何もしない）。`progress(済んだ候補数, 候補の総数)` を、
+            候補が決まった直後に (0, n)、各候補の一致集合を求め終えるたびに (i, n) で呼ぶ。
+            候補が無く早く返るときは呼ばない。通知は計算の結果に一切影響しない
+            （例外の扱いは呼び出し側に任せ、ここでは包まない）
 
     Returns:
         (採用されたDetectedOffsetのリスト（一致件数降順）, どちらの採用条件も
@@ -225,7 +230,10 @@ def detect_offsets(entities_old: Dict, entities_new: Dict,
     # matches(off, remaining) == matches(off, unmatched_new_hashes) & remaining が
     # 常に成り立つ。これにより貪欲ループでの再計算を避ける。
     full_matches: Dict[Tuple[float, float], Set[Tuple[str, str]]] = {}
-    for offset in candidate_offsets:
+    total_candidates = len(candidate_offsets)
+    if progress is not None:
+        progress(0, total_candidates)
+    for candidate_index, offset in enumerate(candidate_offsets, start=1):
         pairs: Set[Tuple[str, str]] = set()
         for new_hash in unmatched_new_hashes:
             instances = entities_new.get(new_hash)
@@ -238,6 +246,8 @@ def detect_offsets(entities_old: Dict, entities_new: Dict,
             if shifted_hash and shifted_hash in all_old_hashes:
                 pairs.add((new_hash, shifted_hash))
         full_matches[offset] = pairs
+        if progress is not None:
+            progress(candidate_index, total_candidates)
 
     # 一致件数の多い候補から貪欲に適用（タイブレークは上と同じ理由でオフセット値自体）
     order = sorted(candidate_offsets, key=lambda off: (-len(full_matches[off]), off))
