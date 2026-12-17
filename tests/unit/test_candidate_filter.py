@@ -4,7 +4,7 @@
 選択肢の順（DEF → CAN → その他 → （空欄））、欠損値・空文字の（空欄）扱い、
 絞り込み後も行の index を保つことを満たす（2026-11-06 新設）。
 
-あわせて、`app.render_candidate_pills()` が列の無いシート（Summary）・行の無いシートで
+あわせて、`view.output_preview.render_candidate_pills()` が列の無いシート（Summary）・行の無いシートで
 選択欄を出さず None を返し、列のあるシートでは選択欄を出すこと（Streamlit の `AppTest`）。
 """
 import os
@@ -58,7 +58,7 @@ import sys
 import pandas as pd
 import streamlit as st
 sys.path.insert(0, {root!r})
-import app as diff_app
+from view import output_preview as diff_app
 
 with_col = pd.DataFrame({{'機器符号候補': ['DEF', None], 'ラベル': ['a', 'b']}})
 st.session_state['with_col'] = diff_app.render_candidate_pills(with_col, 'k1')

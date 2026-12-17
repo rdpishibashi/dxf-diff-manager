@@ -83,12 +83,12 @@ def test_folder_name():
 
 
 def test_reference_dxf_viewer_asks_for_auto_layout_so_icadsx_title_block_is_drawn(monkeypatch):
-    """守るもの: 「他図面の表示」の DXF（app.render_reference_html）が render_drawing_svg に AUTO_LAYOUT を渡す。
+    """守るもの: 「他図面の表示」の DXF（view.output_preview.render_reference_html）が render_drawing_svg に AUTO_LAYOUT を渡す。
     ICADSX で作られた図面は図面枠・図面情報をペーパースペース「ICADSX Layout」に持つので、モデル空間だけでは図面枠が出ない
     （規則と描画は tests/unit/test_dxf_preview.py が守る）。"""
     import ezdxf
     import io
-    import app
+    from view import output_preview as app
     from model.dxf_preview import AUTO_LAYOUT
 
     doc = ezdxf.new("R2018")
