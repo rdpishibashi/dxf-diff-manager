@@ -1051,7 +1051,7 @@ class SignatureGenerator:
             self._add_important_attributes(signature_parts, attrs, entity_type, absolute_entity)
             
             # ジオメトリ詳細
-            self._add_geometry_details(signature_parts, entity_type, attrs)
+            self._add_geometry_details(signature_parts, entity_type, attrs, line_points)
             
             return "_".join(str(p) for p in signature_parts)
             
@@ -1102,10 +1102,15 @@ class SignatureGenerator:
                     normalized_rotation, math.radians(angle_tolerance))
                 signature_parts.append(f"rotation_{normalized_rotation}")
     
-    def _add_geometry_details(self, signature_parts: List, entity_type: str, attrs: Dict):
-        """ジオメトリ詳細を署名に追加"""
+    def _add_geometry_details(self, signature_parts: List, entity_type: str, attrs: Dict,
+                              line_points=None):
+        """ジオメトリ詳細を署名に追加
+
+        `line_points` は呼び出し側が `_canonical_line_points()` で求めた LINE の正規化した端点
+        （同じ丸めを2回しないため。None なら自分で求める）。
+        """
         if entity_type == 'LINE' and 'start' in attrs and 'end' in attrs:
-            start, end = self._canonical_line_points(entity_type, attrs)
+            start, end = line_points if line_points is not None else self._canonical_line_points(entity_type, attrs)
             signature_parts.append(f"line_{start}_{end}")
         
         elif entity_type == 'CIRCLE' and 'center' in attrs and 'radius' in attrs:
