@@ -1,12 +1,13 @@
 """
-このテストが守るもの: DXF-diff-manager の model/dxf_preview.py（正本）と fonts/ が
-DXF-visual-diff の utils/dxf_preview.py・fonts/ とバイト一致であること。
+このテストが守るもの: DXF-diff-manager の model/dxf_preview.py・cad_text.py（正本）と fonts/ が
+DXF-visual-diff の utils/dxf_preview.py・cad_text.py・fonts/ とバイト一致であること。
 
 背景（2026-10-23）:
     差分DXFのブラウザ内プレビューは DXF-visual-diff で試作し、DXF-diff-manager へ展開した。
     offset_detector.py と同じく正本は **DXF-diff-manager** とし、DXF-visual-diff はコピー。
     変更は先にこちらで行い、次のコマンドで伝播する:
         command cp -f model/dxf_preview.py ../DXF-visual-diff/utils/dxf_preview.py
+        command cp -f model/cad_text.py ../DXF-visual-diff/utils/cad_text.py
     DXF-visual-diff が隣にない環境ではコピー側が比較できないため skip する。
     正本側のファイルが無い場合は skip せず fail する。
 
@@ -23,6 +24,7 @@ _COPY_ROOT = os.path.join(_ROOT, "..", "DXF-visual-diff")
 
 _PAIRS = [
     (os.path.join("model", "dxf_preview.py"), os.path.join("utils", "dxf_preview.py")),
+    (os.path.join("model", "cad_text.py"), os.path.join("utils", "cad_text.py")),
     (os.path.join("fonts", "ipaexg.ttf"), os.path.join("fonts", "ipaexg.ttf")),
     (os.path.join("fonts", "IPA_Font_License_Agreement_v1.0.txt"),
      os.path.join("fonts", "IPA_Font_License_Agreement_v1.0.txt")),

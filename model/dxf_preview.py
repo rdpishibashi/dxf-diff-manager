@@ -18,6 +18,7 @@
   レイアウト名を渡すとそのレイアウトを描く（ICADSX の図面は図面枠・図面情報をそこに持つ）。左パネルを操作だけにした viewer は
   `build_viewer_html(layer_panel=False)`
 - `config.diff_config` が無いプロジェクトでは `render_drawing_svg()` と `layer_panel=False` の viewer だけを使える
+- 文字は元の CAD の字送りで描く（`cad_text.py` の `CadTextFrontend`）。文字列と検索の索引は変えない
 - 文字の Search（任意。既定 OFF）: `render_*_svg(collect_texts=True)` が、描画される TEXT・MTEXT・ATTRIB を
   描画と同じ経路（`Frontend` のサブクラス）で集め、SVG 座標の矩形つきで `PreviewResult.texts` に入れる。
   `build_viewer_html(search_panel=True)` が左パネルに検索欄を出し、索引を JSON で埋め込んで、ブラウザの JS が
@@ -42,11 +43,13 @@ from ezdxf import bbox as ezdxf_bbox
 from ezdxf import colors as ezdxf_colors
 from ezdxf import path as ezdxf_path
 from ezdxf import recover
-from ezdxf.addons.drawing import Frontend, RenderContext, config as drawing_config, layout, svg
+from ezdxf.addons.drawing import RenderContext, config as drawing_config, layout, svg
 from ezdxf.fonts import font_manager as ezdxf_font_manager
 from ezdxf.fonts import fonts as ezdxf_fonts
 from ezdxf.entities.attrib import BaseAttrib
 from ezdxf.math import BoundingBox2d, Vec3
+
+from .cad_text import CadTextFrontend
 
 try:
     from config import diff_config
@@ -176,7 +179,7 @@ def normalize_search_text(text: str) -> str:
     return " ".join(unicodedata.normalize("NFKC", text or "").split())
 
 
-class _TextCollectingFrontend(Frontend):
+class _TextCollectingFrontend(CadTextFrontend):
     """描画と同じ経路で、描かれる文字（TEXT・MTEXT・ATTRIB）とその範囲を集める Frontend。
 
     ブロック内の文字は展開後の実体（WCS）が渡され、非表示（off/frozen・invisible）の文字は渡されない。
@@ -336,7 +339,7 @@ def _draw_layer(doc, layer_name: str, collected: Optional[list] = None, layout=N
     cfg = drawing_config.Configuration(background_policy=drawing_config.BackgroundPolicy.BLACK)
     target = doc.modelspace() if layout is None else layout
     if collected is None:
-        Frontend(ctx, backend, config=cfg, bbox_cache=bbox_cache).draw_layout(target)
+        CadTextFrontend(ctx, backend, config=cfg, bbox_cache=bbox_cache).draw_layout(target)
     else:
         _TextCollectingFrontend(ctx, backend, cfg, collected=collected, bbox_cache=bbox_cache).draw_layout(target)
     return backend
@@ -527,7 +530,7 @@ def _render_drawing_layout(doc, cjk_font: Optional[str], collect_texts: bool,
     cfg = drawing_config.Configuration(background_policy=drawing_config.BackgroundPolicy.BLACK)
     collected: Optional[list] = [] if collect_texts else None
     if collected is None:
-        Frontend(RenderContext(doc), backend, config=cfg, bbox_cache=bbox_cache).draw_layout(msp)
+        CadTextFrontend(RenderContext(doc), backend, config=cfg, bbox_cache=bbox_cache).draw_layout(msp)
     else:
         _TextCollectingFrontend(RenderContext(doc), backend, cfg, collected=collected,
                                 bbox_cache=bbox_cache).draw_layout(msp)
