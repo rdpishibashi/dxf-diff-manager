@@ -616,6 +616,8 @@ function zoomFactor(e, sens) {
   var vb=vb0.slice();
   function apply(){svg.setAttribute('viewBox',vb.join(' '));}
   function reset(){vb=vb0.slice();apply();}
+  // 外（書き込みの一覧）から表示範囲を指定する受け口。viewBox を直接書き換えても、次の操作でこの vb に戻るため
+  svg.addEventListener('dxfview',function(e){vb=e.detail.slice();apply();});
   function pt(e){var r=svg.getBoundingClientRect();
     var s=Math.max(vb[2]/r.width,vb[3]/r.height);
     var offx=(r.width-vb[2]/s)/2, offy=(r.height-vb[3]/s)/2;

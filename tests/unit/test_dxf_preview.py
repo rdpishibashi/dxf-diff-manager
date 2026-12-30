@@ -316,3 +316,9 @@ def test_transform_maps_dxf_coordinates_to_svg_view_box():
     assert -1 <= end.x <= w + 1 and -1 <= end.y <= h + 1
     assert end.x > start.x and end.y < start.y  # DXF の右上は SVG では右・上（y は下向き）
     assert render_layers_svg(_make_dxf([])).transform is None
+
+
+def test_viewer_accepts_a_view_range_from_outside():
+    """書き込みの一覧はその場所へ拡大する。viewer は表示範囲を内部に持つので、受け口（`dxfview`）が要る。"""
+    from model.dxf_preview import _VIEWER_JS
+    assert "svg.addEventListener('dxfview',function(e){vb=e.detail.slice();apply();});" in _VIEWER_JS
