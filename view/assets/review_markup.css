@@ -1,0 +1,23 @@
+/* 書き込みの層と左パネル（viewer の iframe の中で使う。viewer の CSS の button・#side label の指定が効く） */
+#rv-panel{border-bottom:1px solid #444;margin-bottom:6px;padding-bottom:6px}
+#rv-panel button.on{background:#0365C0;border-color:#4d9ae0;color:#fff}
+#rv-panel button:disabled{opacity:.4;cursor:default}
+#rv-panel .rv-swatch{width:26px;height:22px;padding:0;vertical-align:middle}
+#rv-panel .rv-swatch.on{outline:2px solid #fff;outline-offset:1px}
+#rv-panel input[type=text]{width:100%;box-sizing:border-box;background:#111;color:#ddd;border:1px solid #555;
+  border-radius:4px;padding:4px 6px;font-size:13px}
+#rv-panel .rv-name{font-size:12px;color:#aaa;margin:4px 0 2px}
+#rv-info{color:#aaa;font-size:11px;white-space:pre-line;margin-top:4px;line-height:1.5}
+#review .rv-item{pointer-events:visiblePainted;cursor:move}
+#review .rv-line{fill:none;stroke-width:2px;vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round}
+#review .rv-hit{fill:none;stroke:transparent;stroke-width:12px;vector-effect:non-scaling-stroke;pointer-events:stroke}
+#review .rv-sel .rv-hit{stroke:#fff;stroke-opacity:.35}
+#review text{white-space:pre;font-family:"IPAexGothic","Hiragino Sans","Yu Gothic UI","Meiryo",sans-serif}
+#review .rv-bg{fill:#000;fill-opacity:.85}
+#review .rv-sel .rv-bg{stroke:#fff;stroke-width:1px;vector-effect:non-scaling-stroke;stroke-dasharray:4 3}
+#review .rv-done{opacity:.35}
+#cv.dim #review{opacity:.45}  /* 検索中は薄くし、赤い検索結果と紛れないようにする */
+#cv.rv-draw{cursor:crosshair}
+#cv.rv-draw #review .rv-item{cursor:crosshair}
+textarea.rv-input{position:absolute;z-index:9;width:260px;height:72px;background:#fffbe6;color:#000;border:2px solid #0365C0;
+  border-radius:4px;font-size:13px;padding:4px;box-sizing:border-box}

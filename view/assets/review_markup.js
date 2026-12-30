@@ -1,0 +1,353 @@
+(function(){
+// review-geom:begin  書き込みの形の計算。テストがこの範囲を Node で実行する
+function reviewBox(pts) {
+  var a = pts[0], b = pts[1] || pts[0];
+  return { x: Math.min(a[0], b[0]), y: Math.min(a[1], b[1]), w: Math.abs(b[0] - a[0]), h: Math.abs(b[1] - a[1]) };
+}
+// 雲形の path。長辺の 1/14 ごとに外側へふくらむ円弧を並べる（DXF 側の revcloud と同じ分割）
+function reviewCloudPath(b) {
+  var r = Math.max(b.w, b.h) / 14 || 1, x0 = b.x, y0 = b.y, x1 = b.x + b.w, y1 = b.y + b.h;
+  var d = 'M' + x0 + ' ' + y0;
+  [[x0, y0, x1, y0], [x1, y0, x1, y1], [x1, y1, x0, y1], [x0, y1, x0, y0]].forEach(function (s) {
+    var len = Math.hypot(s[2] - s[0], s[3] - s[1]), n = Math.max(1, Math.round(len / r)), a = len / n * 0.55;
+    for (var i = 1; i <= n; i++)
+      d += 'A' + a + ' ' + a + ' 0 0 1 ' + (s[0] + (s[2] - s[0]) * i / n) + ' ' + (s[1] + (s[3] - s[1]) * i / n);
+  });
+  return d;
+}
+// 矢印（tail → tip）の折れ線。review_markup.py の書き出しと同じ形
+function reviewArrowPoints(tail, tip, size) {
+  var dx = tail[0] - tip[0], dy = tail[1] - tip[1], len = Math.hypot(dx, dy) || 1;
+  var ux = dx / len * size, uy = dy / len * size;
+  return [tail, tip, [tip[0] + ux - uy * 0.35, tip[1] + uy + ux * 0.35], tip,
+          [tip[0] + ux + uy * 0.35, tip[1] + uy - ux * 0.35]];
+}
+// 画面に残すほどの大きさがあるか（minSize は SVG 座標）
+function reviewDrawable(a, minSize) {
+  if (a.type === 'text') return !!String(a.text || '').trim();
+  if (a.pts.length < 2) return false;
+  if (a.type === 'pen') {
+    var xs = a.pts.map(function (p) { return p[0]; }), ys = a.pts.map(function (p) { return p[1]; });
+    return Math.max.apply(null, xs) - Math.min.apply(null, xs) >= minSize ||
+           Math.max.apply(null, ys) - Math.min.apply(null, ys) >= minSize;
+  }
+  var b = reviewBox(a.pts);
+  if (a.type === 'arrow') return Math.hypot(b.w, b.h) >= minSize;
+  return b.w >= minSize && b.h >= minSize;
+}
+// review-geom:end
+
+  var panel = document.getElementById('rv-panel');
+  if (!panel) return;
+  var svg = document.getElementById('cv'), stage = document.getElementById('stage');
+  var NS = 'http://www.w3.org/2000/svg';
+  var COLORS = JSON.parse(panel.getAttribute('data-colors'));
+  var STATUS = panel.getAttribute('data-status') === '1';
+  var POPUP = window.name.indexOf('dxfPreviewPopup') === 0;
+  var NAME_KEY = 'dxfReviewName';
+  var items = [], history = [], tool = 'move', color = 'red', selected = null, drag = null, editor = null, hideDone = false;
+  var nameInput = panel.querySelector('[data-rv-name]');
+  var layer = document.createElementNS(NS, 'g');
+  layer.id = 'review';
+  svg.appendChild(layer);
+
+  function el(tag, attrs) {
+    var e = document.createElementNS(NS, tag);
+    for (var k in attrs) e.setAttribute(k, attrs[k]);
+    return e;
+  }
+  function join(points) { return points.map(function (p) { return p[0] + ',' + p[1]; }).join(' '); }
+  function shape(a) {
+    var b;
+    if (a.type === 'rect') { b = reviewBox(a.pts); return el('rect', { x: b.x, y: b.y, width: b.w, height: b.h }); }
+    if (a.type === 'cloud') return el('path', { d: reviewCloudPath(reviewBox(a.pts)) });
+    if (a.type === 'ellipse') {
+      b = reviewBox(a.pts);
+      return el('ellipse', { cx: b.x + b.w / 2, cy: b.y + b.h / 2, rx: b.w / 2, ry: b.h / 2 });
+    }
+    if (a.type === 'arrow') return el('polyline', { points: join(reviewArrowPoints(a.pts[0], a.pts[1] || a.pts[0], a.size)) });
+    return el('polyline', { points: join(a.pts) });
+  }
+  function textElement(a) {
+    var t = el('text', { x: a.pts[0][0], y: a.pts[0][1] + a.size, 'font-size': a.size * 1.2, fill: COLORS[a.color] });
+    String(a.text).split('\n').forEach(function (line, i) {
+      var span = el('tspan', { x: a.pts[0][0], dy: i ? a.size * 1.67 : 0 });
+      span.textContent = line || ' ';
+      t.appendChild(span);
+    });
+    return t;
+  }
+  function find(id) { for (var i = 0; i < items.length; i++) if (items[i].id === id) return items[i]; return null; }
+  function addItem(a) {
+    var g = el('g', { 'class': 'rv-item' + (a.status === 'done' ? ' rv-done' : '') + (a.id === selected ? ' rv-sel' : '') });
+    g.setAttribute('data-id', a.id);
+    layer.appendChild(g);
+    if (a.type === 'text') {
+      var t = textElement(a);
+      g.appendChild(t);
+      try {
+        var box = t.getBBox(), pad = a.size * 0.2;
+        g.insertBefore(el('rect', { x: box.x - pad, y: box.y - pad, width: box.width + pad * 2,
+          height: box.height + pad * 2, 'class': 'rv-bg' }), t);
+      } catch (err) {}
+      return;
+    }
+    var hit = shape(a), line = shape(a);
+    hit.setAttribute('class', 'rv-hit');
+    line.setAttribute('class', 'rv-line');
+    line.setAttribute('stroke', COLORS[a.color]);
+    g.appendChild(hit);
+    g.appendChild(line);
+  }
+  function draw() {
+    while (layer.firstChild) layer.removeChild(layer.firstChild);
+    items.forEach(function (a) { if (!(hideDone && a.status === 'done')) addItem(a); });
+    if (drag && drag.draft && drag.draft.pts.length > 1) addItem(drag.draft);
+    window.__reviewItems = items;
+    refresh();
+  }
+
+  if (POPUP) {  // 別ウィンドウは閲覧専用。開いた時点の書き込みを写す
+    try { items = JSON.parse(JSON.stringify(window.opener.__reviewItems || [])); } catch (err) {}
+    panel.style.display = 'none';
+    function refresh() {}
+    draw();
+    return;
+  }
+
+  function refresh() {
+    panel.querySelectorAll('[data-rv-tool]').forEach(function (b) {
+      b.classList.toggle('on', b.getAttribute('data-rv-tool') === tool); });
+    panel.querySelectorAll('[data-rv-color]').forEach(function (b) {
+      b.classList.toggle('on', b.getAttribute('data-rv-color') === color); });
+    svg.classList.toggle('rv-draw', tool !== 'move');
+    var current = selected ? find(selected) : null;
+    panel.querySelector('[data-rv-undo]').disabled = !history.length;
+    panel.querySelector('[data-rv-delete]').disabled = !current;
+    var done = items.filter(function (a) { return a.status === 'done'; }).length;
+    panel.querySelector('[data-rv-count]').textContent =
+      '書き込み ' + items.length + ' 件' + (STATUS && done ? '（対応済み ' + done + ' 件）' : '');
+    if (!STATUS) return;
+    var statusButton = panel.querySelector('[data-rv-status]'), info = panel.querySelector('#rv-info');
+    statusButton.disabled = !current;
+    statusButton.textContent = current && current.status === 'done' ? '未対応に戻す' : '対応済みにする';
+    var lines = [];
+    if (current) {
+      lines.push('作成: ' + (current.author || '（名前なし）') + ' ' + (current.created || ''));
+      if (current.edited) lines.push('修正: ' + (current.editor || '（名前なし）') + ' ' + current.edited);
+      if (current.status === 'done') lines.push('対応済み: ' + (current.status_by || '（名前なし）') + ' ' + (current.status_at || ''));
+    }
+    info.textContent = lines.join('\n');
+  }
+
+  function pad2(n) { return (n < 10 ? '0' : '') + n; }
+  function nowText() {  // 画面の表示用（記録する日時は Python 側で付ける）
+    var d = new Date();
+    return d.getFullYear() + '-' + pad2(d.getMonth() + 1) + '-' + pad2(d.getDate()) + ' ' + pad2(d.getHours()) + ':' + pad2(d.getMinutes());
+  }
+  function userName() { return nameInput.value.trim(); }
+  function send() { parent.postMessage({ rdpiReview: 'items', items: items, name: userName() }, '*'); }
+  function snapshot() { return JSON.stringify(items); }
+  function commit(before) {
+    history.push(before);
+    if (history.length > 200) history.shift();
+    draw();
+    send();
+  }
+  function markEdit(a) { if (!a.fresh) { a.editor = userName(); a.edited = nowText(); } }
+  function addNew(a) {
+    a.fresh = true; a.author = userName(); a.created = nowText();
+    var before = snapshot();
+    items.push(a);
+    commit(before);
+  }
+  function newId() {
+    return 'r' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  }
+  function deleteSelected() {
+    if (!selected) return;
+    var before = snapshot();
+    items = items.filter(function (a) { return a.id !== selected; });
+    selected = null;
+    commit(before);
+  }
+  function undo() {
+    if (!history.length) return;
+    items = JSON.parse(history.pop());
+    selected = null;
+    draw();
+    send();
+  }
+
+  function point(e) {
+    var p = new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    return [p.x, p.y];
+  }
+  function unitsPerPx() { return 1 / svg.getScreenCTM().a; }
+  function itemAt(e) {
+    var target = document.elementFromPoint(e.clientX, e.clientY);
+    var g = target && target.closest ? target.closest('.rv-item') : null;
+    return g ? find(g.getAttribute('data-id')) : null;
+  }
+
+  function openEditor(clientX, clientY, p, item) {
+    var box = stage.getBoundingClientRect(), input = document.createElement('textarea');
+    input.className = 'rv-input';
+    input.maxLength = 2000;
+    input.placeholder = 'コメント（Ctrl/⌘+Enter で確定、Esc で取り消し）';
+    input.value = item ? item.text : '';
+    input.style.left = Math.max(0, Math.min(clientX - box.left, box.width - 270)) + 'px';
+    input.style.top = Math.max(0, Math.min(clientY - box.top, box.height - 80)) + 'px';
+    stage.appendChild(input);
+    editor = { el: input, p: p, id: item ? item.id : null, size: 14 * unitsPerPx(), color: color, cancel: false };
+    input.addEventListener('blur', finishEditor);
+    input.addEventListener('keydown', function (e) {
+      e.stopPropagation();
+      if (e.isComposing || e.keyCode === 229) return;  // 日本語入力の変換中
+      if (e.key === 'Escape') { editor.cancel = true; input.blur(); }
+      else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); input.blur(); }
+    });
+    setTimeout(function () { input.focus(); }, 0);
+  }
+  function finishEditor() {
+    var done = editor;
+    if (!done) return;
+    editor = null;
+    var value = done.el.value.replace(/\s+$/, '');
+    done.el.remove();
+    if (done.cancel || !value.trim()) return;
+    if (done.id) {
+      var item = find(done.id);
+      if (!item || item.text === value) return;
+      var before = snapshot();
+      item.text = value;
+      markEdit(item);
+      commit(before);
+    } else {
+      addNew({ id: newId(), type: 'text', color: done.color, size: done.size, text: value, pts: [done.p], status: 'open' });
+    }
+  }
+
+  // viewer の移動・全体表示より先に受ける（capture）。書き込みの操作だけ viewer に渡さない
+  stage.addEventListener('pointerdown', function (e) {
+    if (editor) {
+      if (e.target !== editor.el) { e.stopPropagation(); e.preventDefault(); editor.el.blur(); }
+      return;
+    }
+    if (e.button !== 0) return;
+    window.focus();
+    var p = point(e);
+    if (tool === 'move') {
+      var hit = itemAt(e);
+      if (!hit) { if (selected) { selected = null; draw(); } return; }  // 図面の移動は viewer にまかせる
+      e.stopPropagation();
+      e.preventDefault();
+      selected = hit.id;
+      drag = { mode: 'move', id: hit.id, start: p, orig: JSON.parse(JSON.stringify(hit.pts)), before: snapshot(), moved: false };
+      stage.setPointerCapture(e.pointerId);
+      draw();
+      return;
+    }
+    e.stopPropagation();
+    e.preventDefault();
+    selected = null;
+    if (tool === 'text') { openEditor(e.clientX, e.clientY, p, null); return; }
+    drag = { mode: 'draw', draft: { id: newId(), type: tool, color: color, size: 14 * unitsPerPx(), text: '',
+      pts: tool === 'pen' ? [p] : [p, p], status: 'open' } };
+    stage.setPointerCapture(e.pointerId);
+    draw();
+  }, true);
+  stage.addEventListener('pointermove', function (e) {
+    if (!drag) return;
+    e.stopPropagation();
+    var p = point(e);
+    if (drag.mode === 'move') {
+      var item = find(drag.id), dx = p[0] - drag.start[0], dy = p[1] - drag.start[1];
+      if (!item || (!drag.moved && Math.hypot(dx, dy) < 3 * unitsPerPx())) return;
+      drag.moved = true;
+      item.pts = drag.orig.map(function (v) { return [v[0] + dx, v[1] + dy]; });
+    } else if (drag.draft.type === 'pen') {
+      var last = drag.draft.pts[drag.draft.pts.length - 1];
+      if (Math.hypot(p[0] - last[0], p[1] - last[1]) >= unitsPerPx()) drag.draft.pts.push(p);
+    } else {
+      drag.draft.pts[1] = p;
+    }
+    draw();
+  }, true);
+  stage.addEventListener('pointerup', function (e) {
+    if (!drag) return;
+    e.stopPropagation();
+    var finished = drag;
+    drag = null;
+    if (finished.mode === 'move') {
+      var item = find(finished.id);
+      if (finished.moved && item) { markEdit(item); commit(finished.before); } else draw();
+    } else if (reviewDrawable(finished.draft, 3 * unitsPerPx())) {
+      addNew(finished.draft);
+    } else {
+      draw();
+    }
+  }, true);
+  stage.addEventListener('pointercancel', function () { drag = null; draw(); }, true);
+  stage.addEventListener('dblclick', function (e) {
+    var hit = itemAt(e);
+    if (tool === 'move' && !hit) return;  // 図面の上は viewer の「全体表示」
+    e.stopPropagation();
+    if (tool === 'move' && hit.type === 'text' && !editor) openEditor(e.clientX, e.clientY, null, hit);
+  }, true);
+
+  document.addEventListener('keydown', function (e) {
+    if (editor) return;
+    var tag = (e.target && e.target.tagName) || '';
+    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'z') { e.preventDefault(); undo(); }
+    else if ((e.key === 'Delete' || e.key === 'Backspace') && selected) { e.preventDefault(); deleteSelected(); }
+    else if (e.key === 'Escape') { selected = null; tool = 'move'; draw(); }
+  });
+
+  panel.querySelectorAll('[data-rv-tool]').forEach(function (b) {
+    b.addEventListener('click', function () { tool = b.getAttribute('data-rv-tool'); if (tool !== 'move') selected = null; draw(); }); });
+  panel.querySelectorAll('[data-rv-color]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      color = b.getAttribute('data-rv-color');
+      var item = selected ? find(selected) : null;
+      if (item && item.color !== color) {
+        var before = snapshot();
+        item.color = color;
+        markEdit(item);
+        commit(before);
+      } else draw();
+    }); });
+  panel.querySelector('[data-rv-undo]').addEventListener('click', undo);
+  panel.querySelector('[data-rv-delete]').addEventListener('click', deleteSelected);
+  if (STATUS) {
+    panel.querySelector('[data-rv-status]').addEventListener('click', function () {
+      var item = selected ? find(selected) : null;
+      if (!item) return;
+      var before = snapshot();
+      item.status = item.status === 'done' ? 'open' : 'done';
+      item.status_by = userName();
+      item.status_at = nowText();
+      commit(before);
+    });
+    panel.querySelector('[data-rv-hide-done]').addEventListener('change', function () {
+      hideDone = this.checked;
+      var item = selected ? find(selected) : null;
+      if (hideDone && item && item.status === 'done') selected = null;
+      draw();
+    });
+  }
+  function storedName() { try { return localStorage.getItem(NAME_KEY) || ''; } catch (err) { return ''; } }
+  function storeName() { try { localStorage.setItem(NAME_KEY, userName()); } catch (err) {} }
+  nameInput.addEventListener('input', storeName);
+  nameInput.addEventListener('change', function () { storeName(); send(); });  // 名前が空の書き込みに後から名前を入れる
+
+  window.addEventListener('message', function (e) {
+    if (e.source !== parent || !e.data || e.data.rdpiReview !== 'load') return;
+    items = (e.data.items || []).slice();
+    if (!nameInput.value) nameInput.value = storedName() || e.data.defaultName || '';
+    draw();
+  });
+  draw();
+  parent.postMessage({ rdpiReview: 'ready' }, '*');
+})();

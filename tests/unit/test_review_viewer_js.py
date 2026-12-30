@@ -1,0 +1,157 @@
+"""
+このテストが守るもの: viewer の書き込みの層（view/assets/review_markup.js・review_host.js と view/review_viewer.py）。
+
+- 形の計算（`// review-geom:begin`〜`end`）: 雲形・矢印・小さすぎる図形の扱い。矢印は DXF への書き出し（review_markup.py）と同じ形
+- ホスト部品: 図面の準備ができたら書き込みを渡す。操作のたびに Streamlit へ渡す。ページ内に下書きを持ち、
+  同じ図面の部品が作り直されても消えない（用紙／モデルの切替で書き込みが消えないのはこのため）
+- viewer の HTML への差し込み（左パネルの先頭と viewer の JS の前）
+
+Node の vm で実行する（ブラウザ不要）。`node` が無いと skip。
+"""
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
+
+import ezdxf
+import pytest
+
+from model import review_markup as rm
+from model.dxf_preview import build_viewer_html, render_layers_svg
+from view import review_viewer
+
+NODE = shutil.which("node")
+needs_node = pytest.mark.skipif(NODE is None, reason="node が無いので JS を実行できない")
+_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+
+def _node(tmp_path, script):
+    path = tmp_path / "run.js"
+    path.write_text(script, encoding="utf-8")
+    done = subprocess.run([NODE, str(path)], capture_output=True, text=True, timeout=60)
+    assert done.returncode == 0, done.stderr
+    return json.loads(done.stdout)
+
+
+def _geom_block():
+    source = review_viewer._read_asset("review_markup.js")
+    return source[source.index("// review-geom:begin"):source.index("// review-geom:end")]
+
+
+@needs_node
+def test_shapes_and_the_minimum_size(tmp_path):
+    out = _node(tmp_path, _geom_block() + """
+const box = reviewBox([[30, 40], [10, 20]]);
+const cloud = reviewCloudPath(box);
+console.log(JSON.stringify({
+  box, arcs: (cloud.match(/A/g) || []).length, starts: cloud.slice(0, 6),
+  arrow: reviewArrowPoints([0, 0], [100, 0], 10),
+  drawable: [
+    reviewDrawable({type: 'rect', pts: [[0, 0], [10, 10]]}, 3),
+    reviewDrawable({type: 'rect', pts: [[0, 0], [10, 1]]}, 3),
+    reviewDrawable({type: 'arrow', pts: [[0, 0], [2, 1]]}, 3),
+    reviewDrawable({type: 'arrow', pts: [[0, 0], [20, 0]]}, 3),
+    reviewDrawable({type: 'pen', pts: [[0, 0], [1, 0]]}, 3),
+    reviewDrawable({type: 'pen', pts: [[0, 0], [10, 0]]}, 3),
+    reviewDrawable({type: 'text', text: '  '}, 3),
+    reviewDrawable({type: 'text', text: 'A'}, 3),
+  ]}));
+""")
+    assert out["box"] == {"x": 10, "y": 20, "w": 20, "h": 20}
+    assert out["starts"] == "M10 20" and out["arcs"] == 4 * 14
+    assert out["drawable"] == [True, False, False, True, False, True, False, True]
+
+
+@needs_node
+def test_arrow_drawn_on_screen_has_the_same_shape_as_in_dxf(tmp_path):
+    """画面の矢じり（SVG の y は下向き）と、DXF に書く矢じりが同じ位置になる（左右対称なので点の集合で比べる）。"""
+    screen = _node(tmp_path, _geom_block() + "console.log(JSON.stringify(reviewArrowPoints([10, -20], [90, -50], 12)));")
+    doc = ezdxf.new("R2018")
+    doc.layers.add(rm.REVIEW_LAYER)
+    item = {"type": "arrow", "pts": [[10, 20], [90, 50]], "size": 12.0, "color": "red"}
+    entity = rm._add_entity(doc.modelspace(), item)
+    dxf = sorted((round(x, 6), round(y, 6)) for x, y in entity.get_points("xy"))
+    assert sorted((round(x, 6), round(-y, 6)) for x, y in screen) == dxf
+
+
+_HOST_HARNESS = """
+const vm = require('vm'), fs = require('fs');
+const source = fs.readFileSync(HOST, 'utf8').replace('export default function', 'function component');
+const listeners = [], window = {
+  addEventListener: (t, f) => { if (listeners.indexOf(f) < 0) listeners.push(f); },  // 本物と同じく二重登録しない
+  removeEventListener: (t, f) => { const i = listeners.indexOf(f); if (i >= 0) listeners.splice(i, 1); }};
+function makeElement() {
+  const frame = { attrs: {}, style: {}, posted: [], setAttribute(k, v) { this.attrs[k] = v; }, srcdocCount: 0,
+    contentWindow: { postMessage: (m) => frame.posted.push(m) },
+    set srcdoc(v) { this.srcdocCount += 1; this._src = v; }, get srcdoc() { return this._src; } };
+  return frame;
+}
+const frames = [];
+const document = { createElement: () => { const f = makeElement(); frames.push(f); return f; } };
+const context = { window, document, Date, console };
+vm.createContext(context);
+vm.runInContext(source + '\\nthis.component = component;', context);
+const sent = [];
+const host = () => ({ appendChild() {} });
+const element = () => ({ querySelector: () => host() });
+function mount(parentElement, data) {
+  return context.component({ data, parentElement, setStateValue: (n, v) => sent.push([n, v]) });
+}
+const emit = (frame, message) => listeners.slice().forEach((f) => f({ source: frame.contentWindow, data: message }));
+"""
+
+
+@needs_node
+def test_host_keeps_drafts_across_remounts_and_reports_every_operation(tmp_path):
+    host_path = os.path.join(_ROOT, "view", "assets", "review_host.js")
+    out = _node(tmp_path, f"const HOST = {json.dumps(host_path)};\n" + _HOST_HARNESS + """
+const data = (key) => ({ key, html: '<html>' + key, init: [{id: 'init'}], height: 720, defaultName: 'me' });
+const first = element();
+const cleanup = mount(first, data('k1'));
+emit(frames[0], { rdpiReview: 'ready' });
+emit(frames[0], { rdpiReview: 'items', items: [{id: 'a'}], name: 'N' });
+mount(first, data('k1'));                                   // 再実行: iframe は作り直さない
+const reloads = frames[0].srcdocCount;
+cleanup();
+const listenersAfterCleanup = listeners.length;
+const second = element();
+mount(second, data('k1'));                                  // 部品が作り直されても下書きが戻る
+emit(frames[1], { rdpiReview: 'ready' });
+const third = element();
+mount(third, data('k2'));                                   // 別の図面は別の下書き
+emit(frames[2], { rdpiReview: 'ready' });
+listeners.slice().forEach((f) => f({ source: {}, data: { rdpiReview: 'items', items: [], name: '' } }));  // 他所からは無視
+console.log(JSON.stringify({
+  load1: frames[0].posted[0], reloads, listenersAfterCleanup, state: sent[0][0], items: sent[0][1].items,
+  name: sent[0][1].name, sentCount: sent.length, load2: frames[1].posted[0], load3: frames[2].posted[0],
+  height: frames[0].style.height, allow: frames[0].attrs.allow }));
+""")
+    assert out["load1"] == {"rdpiReview": "load", "items": [{"id": "init"}], "defaultName": "me"}
+    assert out["reloads"] == 1 and out["listenersAfterCleanup"] == 0
+    assert (out["state"], out["items"], out["name"], out["sentCount"]) == ("review", [{"id": "a"}], "N", 1)
+    assert out["load2"]["items"] == [{"id": "a"}]
+    assert out["load3"]["items"] == [{"id": "init"}]
+    assert out["height"] == "720px" and out["allow"] == "fullscreen"
+
+
+@pytest.mark.parametrize("status_controls", [False, True])
+def test_review_parts_are_inserted_into_the_viewer(status_controls):
+    """左パネルの先頭に「書き込み」欄、viewer の JS の前に書き込みの JS。状態の切り替えは指定したときだけ。"""
+    doc = ezdxf.new("R2018")
+    doc.layers.add("ADDED")
+    doc.modelspace().add_line((0, 0), (10, 10), dxfattribs={"layer": "ADDED"})
+    import io
+    buf = io.StringIO()
+    doc.write(buf)
+    result = render_layers_svg(buf.getvalue().encode("utf-8"))
+    extra, side = review_viewer.review_html_parts(status_controls)
+    html = build_viewer_html(result, extra_html=extra, side_top_html=side)
+    assert html.index('id="rv-panel"') < html.index("<h4>表示プリセット</h4>")
+    assert html.index("review-geom:begin") < html.index("zoom-sens:begin")
+    assert ('data-rv-status disabled' in html) is status_controls
+    assert all(f'data-rv-color="{color}"' in side for color in rm.COLORS)
+    assert all(f'data-rv-tool="{tool}"' in side for tool in ("move",) + rm.TYPES)
