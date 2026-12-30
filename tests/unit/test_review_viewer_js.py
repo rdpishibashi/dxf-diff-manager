@@ -83,6 +83,51 @@ console.log(JSON.stringify([
 
 
 @needs_node
+def test_focus_view_returns_to_the_scale_of_writing(tmp_path):
+    """一覧から移ると、書いた時の拡大率に戻る。全体表示で書いたものは2倍、長い文字は先頭が見える。"""
+    out = _node(tmp_path, _geom_block() + """
+const full = [0, 0, 1000000, 700000], W = 1070, H = 720;
+const pFull = Math.min(W / full[2], H / full[3]);
+const run = (zoom, wpx, hpx, isText) => {
+  const unit = 1 / (pFull * zoom), size = 14 * unit, bbox = [300000, 200000, wpx * unit, hpx * unit];
+  const v = reviewFocusView(bbox, size, isText, W, H, full);
+  const p = Math.min(W / v[2], H / v[3]);
+  return { zoom: p / pFull, textPx: size * p, widthPx: bbox[2] * p, ratio: v[2] / v[3],
+    center: [v[0] + v[2] / 2 - (bbox[0] + bbox[2] / 2), v[1] + v[3] / 2 - (bbox[1] + bbox[3] / 2)],
+    headPx: (bbox[0] - (v[0] + v[2] / 2 - W / 2 / p)) * p };
+};
+console.log(JSON.stringify({
+  zoomed: run(10, 200, 14, true), atFull: run(1, 14, 14, true), longText: run(10, 1700, 14, true),
+  bigCloud: run(1, 900, 600, false), tiny: run(5000, 20, 20, false) }));
+""")
+    zoomed, at_full, long_text = out["zoomed"], out["atFull"], out["longText"]
+    assert (zoomed["zoom"], zoomed["textPx"]) == pytest.approx((10, 14))
+    assert zoomed["center"] == pytest.approx([0, 0], abs=1e-6) and zoomed["ratio"] == pytest.approx(1000 / 700)
+    assert (at_full["zoom"], at_full["textPx"]) == pytest.approx((2, 28))
+    assert long_text["textPx"] == pytest.approx(14) and long_text["widthPx"] > 1070
+    assert long_text["headPx"] == pytest.approx(1070 * 0.05)
+    assert out["bigCloud"]["zoom"] == pytest.approx(1)  # 全体表示より引かない
+    assert out["tiny"]["zoom"] <= 2000 * 1.0001 * (1070 / 1000000) / min(1070 / 1000000, 720 / 700000)
+
+
+@needs_node
+def test_badge_points_list_labels_and_steps(tmp_path):
+    out = _node(tmp_path, _geom_block() + """
+const ids = ['a', 'b', 'c'];
+console.log(JSON.stringify({
+  anchors: [reviewBadgeAnchor({type: 'rect', pts: [[30, 40], [10, 20]]}), reviewBadgeAnchor({type: 'arrow', pts: [[5, 6], [50, 60]]}),
+            reviewBadgeAnchor({type: 'text', size: 10, pts: [[100, 200]]})],
+  labels: [reviewListLabel({type: 'cloud'}), reviewListLabel({type: 'text', text: '1行目\\n2行目'}),
+           reviewListLabel({type: 'text', text: 'あ'.repeat(40)}).length],
+  steps: [reviewStep(ids, null, 1), reviewStep(ids, null, -1), reviewStep(ids, 'c', 1), reviewStep(ids, 'a', -1),
+          reviewStep(ids, 'a', 1), reviewStep([], 'a', 1)] }));
+""")
+    assert out["anchors"] == [{"x": 10, "y": 20, "dx": 0}, {"x": 5, "y": 6, "dx": 0}, {"x": 100, "y": 205, "dx": -14}]
+    assert out["labels"] == ["雲", "1行目", 31]
+    assert out["steps"] == ["a", "c", "a", "c", "b", None]
+
+
+@needs_node
 def test_arrow_drawn_on_screen_has_the_same_shape_as_in_dxf(tmp_path):
     """画面の矢じり（SVG の y は下向き）と、DXF に書く矢じりが同じ位置になる（左右対称なので点の集合で比べる）。"""
     screen = _node(tmp_path, _geom_block() + "console.log(JSON.stringify(reviewArrowPoints([10, -20], [90, -50], 12)));")

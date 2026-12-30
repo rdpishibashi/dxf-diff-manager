@@ -39,6 +39,42 @@ function reviewDrawable(a, minSize) {
 function reviewIsDoublePress(prev, press) {
   return !!prev && prev.id === press.id && press.time - prev.time < 500 && Math.hypot(press.x - prev.x, press.y - prev.y) < 6;
 }
+// 一覧から移るときの表示範囲 [x, y, w, h]。書いた時の拡大率（14px / size）に戻して中央に出す。
+// bbox は [x, y, w, h]、full は全体表示の viewBox。返す比は full と同じ（その後のホイール操作のため）。
+function reviewFocusView(bbox, size, isText, stageW, stageH, full) {
+  var pFull = Math.min(stageW / full[2], stageH / full[3]);
+  var fit = Math.min(bbox[2] > 0 ? 0.8 * stageW / bbox[2] : Infinity, bbox[3] > 0 ? 0.8 * stageH / bbox[3] : Infinity);
+  var p = Math.min(Math.max(14 / size, pFull * 2), fit);  // 全体表示で書いたものも2倍には寄る。画面の8割に収める
+  if (isText) p = Math.max(p, 14 / size);                 // 文字は読める大きさを優先する
+  p = Math.max(p, pFull);                                 // 全体表示より引かない
+  var ratio = full[2] / full[3];
+  var w = Math.max(Math.min(stageW, stageH * ratio) / p, full[2] / 2000), h = w / ratio;  // viewer の拡大の上限
+  var cx = bbox[0] + bbox[2] / 2, cy = bbox[1] + bbox[3] / 2;
+  if (bbox[2] * p > stageW) cx = bbox[0] + (stageW / 2 - stageW * 0.05) / p;  // 収まらないときは先頭が見える位置
+  if (bbox[3] * p > stageH) cy = bbox[1] + (stageH / 2 - stageH * 0.05) / p;
+  return [cx - w / 2, cy - h / 2, w, h];
+}
+// 番号を置く点（x・y は SVG 座標、dx は画面の px）
+function reviewBadgeAnchor(a) {
+  if (a.type === 'text') return { x: a.pts[0][0], y: a.pts[0][1] + a.size / 2, dx: -14 };
+  if (a.type === 'arrow' || a.type === 'pen') return { x: a.pts[0][0], y: a.pts[0][1], dx: 0 };
+  var b = reviewBox(a.pts);
+  return { x: b.x, y: b.y, dx: 0 };
+}
+// 一覧の見出し。文字は1行目、図形は種類の名前
+function reviewListLabel(a) {
+  var names = { rect: '四角', cloud: '雲', ellipse: '丸', arrow: '矢印', pen: 'ペン' };
+  if (a.type !== 'text') return names[a.type] || a.type;
+  var line = String(a.text || '').split('\n')[0];
+  return line.length > 30 ? line.slice(0, 30) + '…' : line;
+}
+// 「前」(-1)「次」(1) で移る先。端は反対側へ回る。今の選択が一覧に無ければ、次は最初・前は最後
+function reviewStep(ids, current, direction) {
+  if (!ids.length) return null;
+  var i = ids.indexOf(current);
+  if (i < 0) return direction > 0 ? ids[0] : ids[ids.length - 1];
+  return ids[(i + direction + ids.length) % ids.length];
+}
 // review-geom:end
 
   var panel = document.getElementById('rv-panel');
