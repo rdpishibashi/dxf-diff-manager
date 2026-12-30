@@ -35,6 +35,10 @@ function reviewDrawable(a, minSize) {
   if (a.type === 'arrow') return Math.hypot(b.w, b.h) >= minSize;
   return b.w >= minSize && b.h >= minSize;
 }
+// 同じ書き込みを続けて2回押したか（press は { id, time, x, y }。x・y は画面の px）
+function reviewIsDoublePress(prev, press) {
+  return !!prev && prev.id === press.id && press.time - prev.time < 500 && Math.hypot(press.x - prev.x, press.y - prev.y) < 6;
+}
 // review-geom:end
 
   var panel = document.getElementById('rv-panel');
@@ -46,6 +50,7 @@ function reviewDrawable(a, minSize) {
   var POPUP = window.name.indexOf('dxfPreviewPopup') === 0;
   var NAME_KEY = 'dxfReviewName';
   var items = [], history = [], tool = 'move', color = 'red', selected = null, drag = null, editor = null, hideDone = false;
+  var lastPress = null;
   var nameInput = panel.querySelector('[data-rv-name]');
   var layer = document.createElementNS(NS, 'g');
   layer.id = 'review';
@@ -243,6 +248,11 @@ function reviewDrawable(a, minSize) {
       e.stopPropagation();
       e.preventDefault();
       selected = hit.id;
+      // 掴むたびに描き直すので、ブラウザの dblclick は起きない。押した間隔で判定する
+      var press = { id: hit.id, time: Date.now(), x: e.clientX, y: e.clientY };
+      var again = reviewIsDoublePress(lastPress, press);
+      lastPress = again ? null : press;
+      if (again && hit.type === 'text') { draw(); openEditor(e.clientX, e.clientY, null, hit); return; }
       drag = { mode: 'move', id: hit.id, start: p, orig: JSON.parse(JSON.stringify(hit.pts)), before: snapshot(), moved: false };
       stage.setPointerCapture(e.pointerId);
       draw();
@@ -290,10 +300,8 @@ function reviewDrawable(a, minSize) {
   }, true);
   stage.addEventListener('pointercancel', function () { drag = null; draw(); }, true);
   stage.addEventListener('dblclick', function (e) {
-    var hit = itemAt(e);
-    if (tool === 'move' && !hit) return;  // 図面の上は viewer の「全体表示」
+    if (tool === 'move' && !itemAt(e)) return;  // 図面の上は viewer の「全体表示」
     e.stopPropagation();
-    if (tool === 'move' && hit.type === 'text' && !editor) openEditor(e.clientX, e.clientY, null, hit);
   }, true);
 
   document.addEventListener('keydown', function (e) {

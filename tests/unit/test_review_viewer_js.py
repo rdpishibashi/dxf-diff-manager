@@ -67,6 +67,22 @@ console.log(JSON.stringify({
 
 
 @needs_node
+def test_double_press_on_the_same_item(tmp_path):
+    """文字を直す2回押しの判定（掴むと図形を描き直すので、ブラウザの dblclick は使えない）。"""
+    out = _node(tmp_path, _geom_block() + """
+const first = { id: 'a', time: 1000, x: 10, y: 10 };
+console.log(JSON.stringify([
+  reviewIsDoublePress(null, first),
+  reviewIsDoublePress(first, { id: 'a', time: 1300, x: 12, y: 11 }),
+  reviewIsDoublePress(first, { id: 'b', time: 1300, x: 10, y: 10 }),
+  reviewIsDoublePress(first, { id: 'a', time: 1600, x: 10, y: 10 }),
+  reviewIsDoublePress(first, { id: 'a', time: 1300, x: 30, y: 10 }),
+]));
+""")
+    assert out == [False, True, False, False, False]
+
+
+@needs_node
 def test_arrow_drawn_on_screen_has_the_same_shape_as_in_dxf(tmp_path):
     """画面の矢じり（SVG の y は下向き）と、DXF に書く矢じりが同じ位置になる（左右対称なので点の集合で比べる）。"""
     screen = _node(tmp_path, _geom_block() + "console.log(JSON.stringify(reviewArrowPoints([10, -20], [90, -50], 12)));")
