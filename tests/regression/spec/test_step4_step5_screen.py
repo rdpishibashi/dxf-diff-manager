@@ -94,12 +94,12 @@ def test_output_preview_sections_and_circuit_toggle(screen):
     assert '回路差分プレビュー' in labels
     assert 'diff_labels.xlsx プレビュー' in labels
     assert [(t.key, t.label) for t in screen.toggle] == [(PAIR_TOGGLE, '表示'), (NEW_ONLY_TOGGLE, '表示')]
-    assert not screen.get('iframe')  # 表示 OFF の間は描かない
+    assert not screen.get('bidi_component')  # 表示 OFF の間は描かない
 
     screen.toggle(key=PAIR_TOGGLE).set_value(True).run()
     assert not screen.exception, [e.value for e in screen.exception]
     assert not screen.warning
-    assert len(screen.get('iframe')) == 1  # 図面を描いた
+    assert len(screen.get('bidi_component')) == 1  # 図面を描いた（書き込みつきの viewer）
 
     sheet = screen.selectbox(key='diff_labels_preview_sheet')
     assert sheet.options == ['Summary', 'EE1234-567-01B', 'EE7777-100-01A']
@@ -130,7 +130,7 @@ def test_zip_name_confirmation_and_download_button(screen):
 
 def test_restart_clears_results_and_returns_to_start(screen):
     screen.toggle(key=PAIR_TOGGLE).set_value(True).run()
-    assert len(screen.get('iframe')) == 1
+    assert len(screen.get('bidi_component')) == 1
 
     screen.button(key='restart_button').click().run()
     assert not screen.exception, [e.value for e in screen.exception]

@@ -7,7 +7,9 @@ import streamlit as st
 from model.master_ledger import parse_master_filename
 from model.diff_export import DIFF_LABELS_FILENAME
 from model.reference_drawings import build_download_zip
+from model.review_markup import write_reviews
 from view.common import md_plain
+from view.output_preview import read_zip_member
 
 
 # ペアリング方式（step1_mode）と、ZIPファイル名に使う "Type A/B/C" 表記の対応。
@@ -107,20 +109,42 @@ def _reference_signature(ref_files_by_output):
         (out, ref[3], ref[0]) for out, refs in ref_files_by_output.items() for ref in refs))
 
 
-def _confirm_zip_basename(default_zip_basename, ref_signature, ref_files_by_output):
-    """「ファイル名を確定」を押したときの処理。参照図面があるときだけ、確定時に ZIP を作り直す
-    （無ければ Step 4 の zip_data をそのまま使う）。"""
+def _review_signature(review_stores):
+    """書き込みの中身の組（出力名・署名）。確定時の組と違えば確定をやり直す。"""
+    return tuple(sorted((out, store.signature()) for out, store in review_stores.items()))
+
+
+def _reviewed_dxfs(review_stores):
+    """書き込みのある出力の差分DXFに、書き込みを入れたもの（出力名 → バイト列）。"""
+    replacements = {}
+    if review_stores:
+        with st.spinner("書き込みを差分DXFに保存しています…"):
+            for out, store in review_stores.items():
+                replacements[out] = write_reviews(read_zip_member(st.session_state.zip_data, out), store.spaces)
+    return replacements
+
+
+def _confirm_zip_basename(default_zip_basename, ref_signature, ref_files_by_output,
+                          review_signature, review_stores):
+    """「ファイル名を確定」を押したときの処理。参照図面か書き込みがあるときだけ、確定時に ZIP を作り直す
+    （無ければ Step 4 の zip_data をそのまま使う）。zip_data 自体は書き換えない（プレビューの元のため）。"""
+    refs_map = {out: [(ref[0], ref[1]) for ref in refs]
+                for out, refs in ref_files_by_output.items()}
+    try:
+        replacements = _reviewed_dxfs(review_stores)
+    except Exception as e:  # 書き込みを保存できないまま、古い内容を渡さない
+        st.error(f"書き込みを差分DXFに保存できませんでした: {e}")
+        return
     st.session_state.zip_basename_confirmed = (
         (st.session_state.zip_basename_input or '').strip() or default_zip_basename
     )
-    refs_map = {out: [(ref[0], ref[1]) for ref in refs]
-                for out, refs in ref_files_by_output.items()}
-    if refs_map:
+    if refs_map or replacements:
         st.session_state.final_zip_data = build_download_zip(
-            st.session_state.zip_data, refs_map, DIFF_LABELS_FILENAME)
+            st.session_state.zip_data, refs_map, DIFF_LABELS_FILENAME, replacements)
     else:
         st.session_state.pop('final_zip_data', None)
     st.session_state.zip_confirmed_ref_signature = ref_signature
+    st.session_state.zip_confirmed_review_signature = review_signature
     st.session_state.downloaded = False
     st.rerun()  # ボタン表示をこの場で「ZIPでダウンロード」側に切り替えるため
 
@@ -143,12 +167,13 @@ def _render_generated_files_note(settings):
                 - UNCHANGED: 両方の図面に存在し変更がない図形
                 - UNCHANGED_OFFSET_OLD / UNCHANGED_OFFSET_NEW: オフセット補正で変更がないと判断した図形
                 （それぞれ流用元・流用先の座標で描画。UNCHANGED_OFFSET_OLD は既定で非表示）
+                - REVIEW: プレビューで書き込んだ内容（書き込みがあるときだけ）
                 - diff_labels.xlsx: 各図面の変更ラベル一覧（シート名は新図面の図番）
                 - オフセット補正: {offset_note}
                 """)
 
 
-def render_download_step(ref_files_by_output, settings):
+def render_download_step(ref_files_by_output, settings, review_stores=None):
     """Step 5: ZIP 名の入力・確定・ダウンロードボタンと、生成ファイルの説明を出す。
 
     st.download_button はクリック時にサーバーへ再接続してファイル名を再計算しない——直前の rerun で
@@ -190,15 +215,22 @@ def render_download_step(ref_files_by_output, settings):
         for out, refs in ref_files_by_output.items():
             st.caption(f"　{md_plain(out)} → " + ", ".join(md_plain(ref[0]) for ref in refs))
 
+    review_stores = review_stores or {}
+    review_signature = _review_signature(review_stores)
+    for out, store in review_stores.items():
+        st.caption(f"ZIP の差分DXFに入る書き込み: {md_plain(out)} … {store.count()} 件")
+
     needs_confirmation = (
         st.session_state.zip_basename_confirmed is None
         or (st.session_state.zip_basename_input or '') != st.session_state.zip_basename_confirmed
         or st.session_state.get('zip_confirmed_ref_signature', ()) != ref_signature
+        or st.session_state.get('zip_confirmed_review_signature', ()) != review_signature
     )
 
     if needs_confirmation:
         if st.button("ファイル名を確定", key="confirm_zip_basename", type="primary"):
-            _confirm_zip_basename(default_zip_basename, ref_signature, ref_files_by_output)
+            _confirm_zip_basename(default_zip_basename, ref_signature, ref_files_by_output,
+                                  review_signature, review_stores)
         st.caption("「ファイル名を確定」を押すと、上記の内容でダウンロードできるようになります。")
     else:
         downloaded = st.session_state.get('downloaded', False)
@@ -246,6 +278,7 @@ RESET_KEYS_ON_RESTART = [
     'zip_generated_at',
     'final_zip_data',
     'zip_confirmed_ref_signature',
+    'zip_confirmed_review_signature',
     'processing_settings',
     'master_df',
     'drawing_list_df',
