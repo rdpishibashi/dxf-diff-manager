@@ -37,6 +37,8 @@
 #review .rv-hit{fill:none;stroke:transparent;stroke-width:12px;vector-effect:non-scaling-stroke;pointer-events:stroke}
 #review .rv-sel .rv-hit{stroke:#fff;stroke-opacity:.35}
 #review text{white-space:pre;font-family:"IPAexGothic","Hiragino Sans","Yu Gothic UI","Meiryo",sans-serif}
+/* 画面の大きさに関係なく同じ大きさで文字を組む。外すと、Windows では背景の枠が字面の何倍にもなる */
+#review .rv-textbox text{text-rendering:geometricPrecision}
 #review .rv-bg{fill:#000;fill-opacity:.85}
 #review .rv-sel .rv-bg{stroke:#fff;stroke-width:1px;vector-effect:non-scaling-stroke;stroke-dasharray:4 3}
 #review .rv-done{opacity:.35}

@@ -138,6 +138,13 @@ console.log(JSON.stringify([reviewInfoLines(null),
     assert out[2] == ["作成: （名前なし） t1", "修正: B t2", "対応済み: C t3"]
 
 
+def test_text_box_is_measured_independently_of_the_screen_scale():
+    """Chrome は SVG の文字を画面に出る大きさのフォントで組むので、縮尺をかける前に枠を測ると、Windows では字面の何倍もの
+    背景になって図面を隠した。geometricPrecision を指定した文字は、画面の大きさに関係なく組まれる。"""
+    assert "#review .rv-textbox text{text-rendering:geometricPrecision}" in review_viewer._read_asset("review_markup.css")
+    assert "'class': 'rv-textbox'" in review_viewer._read_asset("review_markup.js")
+
+
 @needs_node
 def test_shown_size_follows_the_display_choice(tmp_path):
     """「常に読める大きさ」はどの拡大率でも画面で14px、「設定の大きさ」は拡大率によらず設定のまま。"""
