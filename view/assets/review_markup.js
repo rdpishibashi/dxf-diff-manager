@@ -75,6 +75,16 @@ function reviewStep(ids, current, direction) {
   if (i < 0) return direction > 0 ? ids[0] : ids[ids.length - 1];
   return ids[(i + direction + ids.length) % ids.length];
 }
+// 文字の描き方。ブラウザは文字の大きさを 10000 で打ち切る（図面の座標は数十万になる）ので、大きさ100で描いて拡大する
+function reviewTextLayout(a) {
+  var k = a.size * 1.2 / 100;
+  return { scale: k, x: a.pts[0][0], y: a.pts[0][1], baseline: a.size / k, step: a.size * 1.67 / k, pad: a.size * 0.2 / k };
+}
+// 大きさ100で描いた枠 {x, y, width, height} を、図面の座標の [x, y, w, h] にする
+function reviewTextBounds(a, local) {
+  var t = reviewTextLayout(a);
+  return [t.x + local.x * t.scale, t.y + local.y * t.scale, local.width * t.scale, local.height * t.scale];
+}
 // review-geom:end
 
   var panel = document.getElementById('rv-panel');
@@ -90,7 +100,7 @@ function reviewStep(ids, current, direction) {
   var FULL = svg.getAttribute('viewBox').split(' ').map(Number);  // 起動時（全体表示）の範囲
   var on = false, lastBadgeScale = 0;
   var items = [], history = [], tool = 'move', color = 'red', selected = null, drag = null, editor = null, hideDone = false;
-  var lastPress = null;
+  var lastPress = null, blankPress = null;
   var nameInput = panel.querySelector('[data-rv-name]');
   var layer = document.createElementNS(NS, 'g');
   layer.id = 'review';
@@ -119,9 +129,9 @@ function reviewStep(ids, current, direction) {
     return el('polyline', { points: join(a.pts) });
   }
   function textElement(a) {
-    var t = el('text', { x: a.pts[0][0], y: a.pts[0][1] + a.size, 'font-size': a.size * 1.2, fill: COLORS[a.color] });
+    var at = reviewTextLayout(a), t = el('text', { x: 0, y: at.baseline, 'font-size': 100, fill: COLORS[a.color] });
     String(a.text).split('\n').forEach(function (line, i) {
-      var span = el('tspan', { x: a.pts[0][0], dy: i ? a.size * 1.67 : 0 });
+      var span = el('tspan', { x: 0, dy: i ? at.step : 0 });
       span.textContent = line || ' ';
       t.appendChild(span);
     });
@@ -154,12 +164,14 @@ function reviewStep(ids, current, direction) {
     g.setAttribute('data-id', a.id);
     layer.appendChild(g);
     if (a.type === 'text') {
-      var t = textElement(a);
-      g.appendChild(t);
+      var at = reviewTextLayout(a), t = textElement(a);
+      var holder = el('g', { transform: 'translate(' + at.x + ' ' + at.y + ') scale(' + at.scale + ')' });
+      holder.appendChild(t);
+      g.appendChild(holder);
       try {
-        var box = t.getBBox(), pad = a.size * 0.2;
-        g.insertBefore(el('rect', { x: box.x - pad, y: box.y - pad, width: box.width + pad * 2,
-          height: box.height + pad * 2, 'class': 'rv-bg' }), t);
+        var box = t.getBBox();
+        holder.insertBefore(el('rect', { x: box.x - at.pad, y: box.y - at.pad, width: box.width + at.pad * 2,
+          height: box.height + at.pad * 2, 'class': 'rv-bg' }), t);
       } catch (err) {}
       if (number) addBadge(g, a, number);
       return;
@@ -248,8 +260,9 @@ function reviewStep(ids, current, direction) {
     var shape = layer.querySelector('.rv-item.rv-sel .rv-line, .rv-item.rv-sel .rv-bg');
     if (!shape) return;
     var box = shape.getBBox(), view = svg.getBoundingClientRect();
+    var bounds = a.type === 'text' ? reviewTextBounds(a, box) : [box.x, box.y, box.width, box.height];
     svg.dispatchEvent(new CustomEvent('dxfview',
-      { detail: reviewFocusView([box.x, box.y, box.width, box.height], a.size, a.type === 'text', view.width, view.height, FULL) }));
+      { detail: reviewFocusView(bounds, a.size, a.type === 'text', view.width, view.height, FULL) }));
   }
   function setOn(value) {
     on = value;
@@ -404,7 +417,10 @@ function reviewStep(ids, current, direction) {
     var p = point(e);
     if (tool === 'move') {
       var hit = itemAt(e);
-      if (!hit) { if (selected) { selected = null; draw(); } return; }  // 図面の移動は viewer にまかせる
+      if (!hit) {  // 図面の移動は viewer にまかせる。選択は、動かさずに押したときだけ外す（「次」の位置を保つ）
+        blankPress = selected ? { x: e.clientX, y: e.clientY } : null;
+        return;
+      }
       e.stopPropagation();
       e.preventDefault();
       releaseFocus();
@@ -447,6 +463,11 @@ function reviewStep(ids, current, direction) {
     draw();
   }, true);
   stage.addEventListener('pointerup', function (e) {
+    if (blankPress) {
+      var clicked = Math.hypot(e.clientX - blankPress.x, e.clientY - blankPress.y) < 4;
+      blankPress = null;
+      if (clicked) { selected = null; draw(); }
+    }
     if (!drag) return;
     e.stopPropagation();
     var finished = drag;
@@ -460,7 +481,7 @@ function reviewStep(ids, current, direction) {
       draw();
     }
   }, true);
-  stage.addEventListener('pointercancel', function () { drag = null; draw(); }, true);
+  stage.addEventListener('pointercancel', function () { drag = null; blankPress = null; draw(); }, true);
   stage.addEventListener('dblclick', function (e) {
     if (!on) return;
     if (tool === 'move' && !itemAt(e)) return;  // 図面の上は viewer の「全体表示」

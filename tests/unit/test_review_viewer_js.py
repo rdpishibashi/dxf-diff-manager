@@ -111,6 +111,21 @@ console.log(JSON.stringify({
 
 
 @needs_node
+def test_text_is_drawn_small_and_scaled_up(tmp_path):
+    """ブラウザは文字の大きさを 10000 で打ち切るので、大きさ100で描いて拡大する（座標が数十万の図面で文字が小さくなった不具合）。"""
+    out = _node(tmp_path, _geom_block() + """
+const a = { type: 'text', size: 16470, pts: [[1000, 2000]] };
+console.log(JSON.stringify({ t: reviewTextLayout(a), b: reviewTextBounds(a, { x: -10, y: 0, width: 500, height: 100 }) }));
+""")
+    layout, k = out["t"], 16470 * 1.2 / 100
+    assert layout["scale"] == pytest.approx(k) and layout["scale"] * 100 == pytest.approx(16470 * 1.2)
+    assert layout["baseline"] * k == pytest.approx(16470) and layout["step"] * k == pytest.approx(16470 * 1.67)
+    assert out["b"] == pytest.approx([1000 - 10 * k, 2000, 500 * k, 100 * k])
+    source = review_viewer._read_asset("review_markup.js")
+    assert "'font-size': 100," in source and "'font-size': a.size" not in source
+
+
+@needs_node
 def test_badge_points_list_labels_and_steps(tmp_path):
     out = _node(tmp_path, _geom_block() + """
 const ids = ['a', 'b', 'c'];

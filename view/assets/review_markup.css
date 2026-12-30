@@ -9,7 +9,8 @@
 #rv-panel select{background:#111;color:#ddd;border:1px solid #555;border-radius:4px;font-size:12px;padding:2px}
 #rv-panel [data-rv-close]{width:100%;margin:0 0 6px}
 .rv-listhead{flex:none;display:flex;align-items:center;gap:4px;padding:6px 8px;border-bottom:1px solid #333}
-.rv-listhead [data-rv-count]{margin-left:auto}
+.rv-listhead button{flex:none;white-space:nowrap}
+.rv-listhead [data-rv-count]{margin-left:auto;text-align:right}
 [data-rv-list]{flex:1;min-height:60px;overflow:auto;padding:4px 0}
 .rv-row{display:flex;align-items:center;gap:6px;padding:4px 8px;cursor:pointer;font-size:12px}
 .rv-row:hover{background:#2a2a2a}
