@@ -195,6 +195,13 @@ function reviewIsDoublePress(prev, press) {
     return g ? find(g.getAttribute('data-id')) : null;
   }
 
+  // 書き込みの操作は preventDefault するので、フォーカスは自分で外す（外さないと名前欄などに残り、
+  // Delete や Ctrl/⌘+Z が図形ではなくその欄に効く）
+  function releaseFocus() {
+    var active = document.activeElement;
+    if (active && active !== document.body && active.blur) active.blur();
+  }
+
   function openEditor(clientX, clientY, p, item) {
     var box = stage.getBoundingClientRect(), input = document.createElement('textarea');
     input.className = 'rv-input';
@@ -212,7 +219,7 @@ function reviewIsDoublePress(prev, press) {
       if (e.key === 'Escape') { editor.cancel = true; input.blur(); }
       else if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); input.blur(); }
     });
-    setTimeout(function () { input.focus(); }, 0);
+    input.focus();  // 開いた直後の入力を取りこぼさないよう、その場で移す
   }
   function finishEditor() {
     var done = editor;
@@ -247,6 +254,7 @@ function reviewIsDoublePress(prev, press) {
       if (!hit) { if (selected) { selected = null; draw(); } return; }  // 図面の移動は viewer にまかせる
       e.stopPropagation();
       e.preventDefault();
+      releaseFocus();
       selected = hit.id;
       // 掴むたびに描き直すので、ブラウザの dblclick は起きない。押した間隔で判定する
       var press = { id: hit.id, time: Date.now(), x: e.clientX, y: e.clientY };
@@ -260,6 +268,7 @@ function reviewIsDoublePress(prev, press) {
     }
     e.stopPropagation();
     e.preventDefault();
+    releaseFocus();
     selected = null;
     if (tool === 'text') { openEditor(e.clientX, e.clientY, p, null); return; }
     drag = { mode: 'draw', draft: { id: newId(), type: tool, color: color, size: 14 * unitsPerPx(), text: '',
