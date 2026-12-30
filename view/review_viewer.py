@@ -40,8 +40,8 @@ def review_panel_html(status_controls: bool) -> str:
             '<div class="rv-tools"><button data-rv-close>書き込みを終える</button>'
             f"<div>{tools}</div><div>{colors}</div>"
             '<div><button data-rv-undo disabled>元に戻す</button><button data-rv-delete disabled>削除</button></div>'
-            '<div>文字の大きさ <select data-rv-textsize><option value="view">今の表示に合わせる</option>'
-            '<option value="full">全体表示でも読める</option></select></div>'
+            '<div>文字の見せ方<br><button data-rv-size="view">設定の大きさ</button>'
+            '<button data-rv-size="full">常に読める大きさ</button></div>'
             '<div>選んだ文字 <button data-rv-smaller disabled>A−</button><button data-rv-larger disabled>A＋</button></div>'
             f"{status}"
             '<div class="rv-name">記入者の名前</div><input type="text" data-rv-name maxlength="100"></div>'

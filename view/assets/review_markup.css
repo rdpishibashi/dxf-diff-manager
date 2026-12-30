@@ -6,9 +6,8 @@
 #wrap.rv-on #rv-panel{display:flex}
 #rv-panel .rv-tools{flex:none;padding:8px;border-bottom:1px solid #444}
 #rv-panel label{display:flex;align-items:center;gap:6px;margin:3px 0;cursor:pointer}
-#rv-panel select{background:#111;color:#ddd;border:1px solid #555;border-radius:4px;font-size:12px;padding:2px}
 #rv-panel [data-rv-close]{width:100%;margin:0 0 6px}
-.rv-listhead{flex:none;display:flex;align-items:center;gap:4px;padding:6px 8px;border-bottom:1px solid #333}
+.rv-listhead{flex:none;display:flex;align-items:flex-start;gap:4px;padding:6px 8px;border-bottom:1px solid #333}
 .rv-listhead button{flex:none;white-space:nowrap}
 .rv-listhead [data-rv-count]{margin-left:auto;text-align:right}
 [data-rv-list]{flex:1;min-height:60px;overflow:auto;padding:4px 0}
@@ -30,7 +29,7 @@
 #rv-panel input[type=text]{width:100%;box-sizing:border-box;background:#111;color:#ddd;border:1px solid #555;
   border-radius:4px;padding:4px 6px;font-size:13px}
 #rv-panel .rv-name{font-size:12px;color:#aaa;margin:4px 0 2px}
-#rv-info{color:#aaa;font-size:11px;white-space:pre-line;margin-top:4px;line-height:1.5}
+#rv-info{color:#aaa;font-size:11px;white-space:pre;overflow:hidden;text-overflow:ellipsis;margin-top:4px;line-height:1.5;height:4.5em}
 #review .rv-item{pointer-events:visiblePainted;cursor:inherit}
 #wrap.rv-on #review .rv-item{cursor:move}
 #review .rv-badge text{font-family:sans-serif;pointer-events:none}

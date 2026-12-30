@@ -126,6 +126,29 @@ console.log(JSON.stringify({ t: reviewTextLayout(a), b: reviewTextBounds(a, { x:
 
 
 @needs_node
+def test_info_keeps_three_lines_so_the_buttons_do_not_move(tmp_path):
+    """選んでいなくても作成・修正・対応済みの3行を出す（行数が変わると「前」「次」の位置がずれる）。"""
+    out = _node(tmp_path, _geom_block() + """
+console.log(JSON.stringify([reviewInfoLines(null),
+  reviewInfoLines({ author: 'A', created: 't1', status: 'open' }),
+  reviewInfoLines({ author: '', created: 't1', editor: 'B', edited: 't2', status: 'done', status_by: 'C', status_at: 't3' })]));
+""")
+    assert out[0] == ["作成: ", "修正: ", "対応済み: "]
+    assert out[1] == ["作成: A t1", "修正: ", "対応済み: "]
+    assert out[2] == ["作成: （名前なし） t1", "修正: B t2", "対応済み: C t3"]
+
+
+@needs_node
+def test_shown_size_follows_the_display_choice(tmp_path):
+    """「常に読める大きさ」はどの拡大率でも画面で14px、「設定の大きさ」は拡大率によらず設定のまま。"""
+    out = _node(tmp_path, _geom_block() + """
+console.log(JSON.stringify([reviewShownSize(5, 'view', 7), reviewShownSize(5, 'full', 7),
+  reviewShownSize(500, 'full', 0.5), reviewShownSize(5, 'full', 0)]));
+""")
+    assert out == [5, 98, 7, 5]
+
+
+@needs_node
 def test_badge_points_list_labels_and_steps(tmp_path):
     out = _node(tmp_path, _geom_block() + """
 const ids = ['a', 'b', 'c'];

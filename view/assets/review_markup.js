@@ -85,6 +85,15 @@ function reviewTextBounds(a, local) {
   var t = reviewTextLayout(a);
   return [t.x + local.x * t.scale, t.y + local.y * t.scale, local.width * t.scale, local.height * t.scale];
 }
+// 選んだ書き込みの情報。何も選んでいなくても同じ3行にする（行数が変わると、下の「前」「次」の位置がずれる）
+function reviewInfoLines(a) {
+  function who(name, at) { return (name || '（名前なし）') + ' ' + (at || ''); }
+  return ['作成: ' + (a ? who(a.author, a.created) : ''),
+    '修正: ' + (a && a.edited ? who(a.editor, a.edited) : ''),
+    '対応済み: ' + (a && a.status === 'done' ? who(a.status_by, a.status_at) : '')];
+}
+// 画面に出す文字の大きさ。full（常に読める大きさ）は、どの拡大率でも画面で約14px。view は書き込みに設定した大きさ
+function reviewShownSize(size, mode, unitsPerPx) { return mode === 'full' && unitsPerPx ? 14 * unitsPerPx : size; }
 // review-geom:end
 
   var panel = document.getElementById('rv-panel');
@@ -110,6 +119,7 @@ function reviewTextBounds(a, local) {
 
   function stored(key) { try { return localStorage.getItem(key); } catch (err) { return null; } }
   function store(key, value) { try { localStorage.setItem(key, value); } catch (err) {} }
+  var sizeMode = stored(SIZE_KEY) === 'full' ? 'full' : 'view';  // 文字の見せ方（書き込みの大きさは変えない）
 
   function el(tag, attrs) {
     var e = document.createElementNS(NS, tag);
@@ -151,12 +161,22 @@ function reviewTextBounds(a, local) {
     badgeTransform(badge, lastBadgeScale);
     g.appendChild(badge);
   }
+  function shownText(a) { return { type: 'text', pts: a.pts, color: a.color, size: reviewShownSize(a.size, sizeMode, lastBadgeScale) }; }
+  function placeText(g, a) {
+    var shown = shownText(a), at = reviewTextLayout(shown), badge = g.querySelector('.rv-badge');
+    g.querySelector('.rv-textbox').setAttribute('transform', 'translate(' + at.x + ' ' + at.y + ') scale(' + at.scale + ')');
+    if (badge) badge.setAttribute('data-y', reviewBadgeAnchor(shown).y);
+  }
   function updateBadges() {
     var matrix = svg.getScreenCTM();
     if (!matrix || !matrix.a) return;
     var scale = 1 / matrix.a;
     if (scale === lastBadgeScale) return;
     lastBadgeScale = scale;
+    layer.querySelectorAll('.rv-item').forEach(function (g) {
+      var a = find(g.getAttribute('data-id'));
+      if (a && a.type === 'text') placeText(g, a);
+    });
     layer.querySelectorAll('.rv-badge').forEach(function (badge) { badgeTransform(badge, scale); });
   }
   function addItem(a, number) {
@@ -165,7 +185,7 @@ function reviewTextBounds(a, local) {
     layer.appendChild(g);
     if (a.type === 'text') {
       var at = reviewTextLayout(a), t = textElement(a);
-      var holder = el('g', { transform: 'translate(' + at.x + ' ' + at.y + ') scale(' + at.scale + ')' });
+      var holder = el('g', { 'class': 'rv-textbox' });
       holder.appendChild(t);
       g.appendChild(holder);
       try {
@@ -174,6 +194,9 @@ function reviewTextBounds(a, local) {
           height: box.height + at.pad * 2, 'class': 'rv-bg' }), t);
       } catch (err) {}
       if (number) addBadge(g, a, number);
+      placeText(g, a);
+      var badge = g.querySelector('.rv-badge');
+      if (badge) badgeTransform(badge, lastBadgeScale);
       return;
     }
     var hit = shape(a), line = shape(a);
@@ -208,7 +231,6 @@ function reviewTextBounds(a, local) {
     return;
   }
 
-  function textSizeMode() { return panel.querySelector('[data-rv-textsize]').value; }
   function renderList() {
     var ids = visibleIds();
     listBox.textContent = '';
@@ -289,7 +311,9 @@ function reviewTextBounds(a, local) {
     panel.querySelector('[data-rv-undo]').disabled = !history.length;
     panel.querySelector('[data-rv-delete]').disabled = !current;
     panel.querySelector('[data-rv-smaller]').disabled = panel.querySelector('[data-rv-larger]').disabled =
-      !(current && current.type === 'text');
+      !(current && current.type === 'text' && sizeMode === 'view');  // 常に読める大きさでは、押しても見た目が変わらない
+    panel.querySelectorAll('[data-rv-size]').forEach(function (b) {
+      b.classList.toggle('on', b.getAttribute('data-rv-size') === sizeMode); });
     renderList();
     var done = items.filter(function (a) { return a.status === 'done'; }).length;
     panel.querySelector('[data-rv-count]').textContent =
@@ -298,13 +322,8 @@ function reviewTextBounds(a, local) {
     var statusButton = panel.querySelector('[data-rv-status]'), info = panel.querySelector('#rv-info');
     statusButton.disabled = !current;
     statusButton.textContent = current && current.status === 'done' ? '未対応に戻す' : '対応済みにする';
-    var lines = [];
-    if (current) {
-      lines.push('作成: ' + (current.author || '（名前なし）') + ' ' + (current.created || ''));
-      if (current.edited) lines.push('修正: ' + (current.editor || '（名前なし）') + ' ' + current.edited);
-      if (current.status === 'done') lines.push('対応済み: ' + (current.status_by || '（名前なし）') + ' ' + (current.status_at || ''));
-    }
-    info.textContent = lines.join('\n');
+    info.textContent = reviewInfoLines(current).join('\n');
+    info.title = current ? info.textContent : '';
   }
 
   function pad2(n) { return (n < 10 ? '0' : '') + n; }
@@ -373,10 +392,7 @@ function reviewTextBounds(a, local) {
     input.style.left = Math.max(0, Math.min(clientX - box.left, box.width - 270)) + 'px';
     input.style.top = Math.max(0, Math.min(clientY - box.top, box.height - 80)) + 'px';
     stage.appendChild(input);
-    var rect = svg.getBoundingClientRect();
-    var fullUnits = Math.max(FULL[2] / rect.width, FULL[3] / rect.height);  // 全体表示の 1px の大きさ
-    editor = { el: input, p: p, id: item ? item.id : null, color: color, cancel: false,
-      size: 14 * (textSizeMode() === 'full' ? fullUnits : unitsPerPx()) };
+    editor = { el: input, p: p, id: item ? item.id : null, color: color, cancel: false, size: 14 * unitsPerPx() };  // 書いた時の表示で約 14px の大きさを保存する
     input.addEventListener('blur', finishEditor);
     input.addEventListener('keydown', function (e) {
       e.stopPropagation();
@@ -526,9 +542,13 @@ function reviewTextBounds(a, local) {
       markEdit(item);
       commit(before);
     }); });
-  var sizeSelect = panel.querySelector('[data-rv-textsize]');
-  sizeSelect.value = stored(SIZE_KEY) === 'full' ? 'full' : 'view';
-  sizeSelect.addEventListener('change', function () { store(SIZE_KEY, sizeSelect.value); });
+  // 文字の見せ方の切り替え（全部の文字に効く。保存する大きさは変えない）
+  panel.querySelectorAll('[data-rv-size]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      sizeMode = b.getAttribute('data-rv-size');
+      store(SIZE_KEY, sizeMode);
+      draw();
+    }); });
   panel.querySelector('[data-rv-undo]').addEventListener('click', undo);
   panel.querySelector('[data-rv-delete]').addEventListener('click', deleteSelected);
   if (STATUS) {
