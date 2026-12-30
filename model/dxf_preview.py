@@ -116,6 +116,9 @@ class PreviewResult:
     layout_name: Optional[str] = None
     # 読んだ図面にペーパースペース PAPER_LAYOUT_NAME があるか（どちらを描いたかに関係なく）。画面が「用紙／モデル」の切替を出すかの判定に使う
     has_paper_layout: bool = False
+    # 差分DXFの描画（render_layers_svg）で使った DXF 座標 → SVG 座標の行列（4x4 の16値）。レビュー書き込みが座標を戻すのに使う
+    # （review_markup.py）。st.cache_data に入れるので ezdxf の行列ではなく数値の組にする。他の描画と、描くものが無いときは None
+    transform: Optional[Tuple[float, ...]] = None
     # collect_texts=True のときだけ入る検索用の索引: {"t": 表示文字列, "n": 照合用に正規化した文字列,
     # "l": レイヤー名, "b": [x, y, w, h]（SVG 座標）, 省略可: "g"（n の各文字の輪郭の番号）・"w"（文字ごとの対応なし）}
     texts: List[dict] = field(default_factory=list)
@@ -450,6 +453,8 @@ def _render_layers_layout(doc, cjk_font: Optional[str], collect_texts: bool,
         root = backend.get_xml_root_element(page, render_box=render_box)
         vb = [int(float(v)) for v in root.get("viewBox", "0 0 0 0").split()]
         view_box = (vb[2], vb[3])
+        # render_box が全レイヤーで共通なので、行列はどのレイヤーでも同じ
+        result.transform = tuple(backend.transformation_matrix)
         styles, groups = _prefix_classes(root, f"L{index}")
         if collect_texts:
             _tag_glyphs(groups, collected_by_layer[name], backend.transformation_matrix, len(result.texts))
@@ -830,12 +835,14 @@ def _search_index_script(result: PreviewResult) -> str:
 
 
 def build_viewer_html(result: PreviewResult, height_px: int = 720, layer_panel: bool = True,
-                      search_panel: bool = False) -> str:
+                      search_panel: bool = False, extra_html: str = "", side_top_html: str = "") -> str:
     """自己完結した HTML（inline SVG + CSS + 素の JS）を生成する。外部参照は含まない。
 
     layer_panel=False のとき、左パネルは操作（全体表示・全画面・別ウィンドウ）と操作方法だけにする（他図面用）。
     search_panel=True のとき、左パネルの先頭に Search 欄を出し、`result.texts`（`collect_texts=True` で作る索引）を
     埋め込む。False（既定）の HTML は Search の有無で変わらない。
+    extra_html は、viewer の JS の直前（別ウィンドウにも入る位置）に差し込む。side_top_html は左パネルの先頭に差し込む。
+    どちらも空（既定）のときの HTML は、この引数が無かった頃と同じ。
     """
     if result.empty:
         return (
@@ -886,7 +893,7 @@ def build_viewer_html(result: PreviewResult, height_px: int = 720, layer_panel: 
 <html><head><meta charset="utf-8"><style>{_VIEWER_CSS}</style></head>
 <body><div id="wrap" style="height:{height_px}px">
 <div id="side"{side_style}>
-{panel_top}
+{side_top_html}{panel_top}
 <h4>操作</h4><button id="fit">全体表示</button><button id="fs">全画面</button><button id="pop">別ウィンドウ</button><div id="fsnote" style="color:#e8a"></div>
 <div class="zoom-sens" style="margin-top:6px"><label style="display:flex;align-items:center;gap:6px;margin:0;cursor:default">
 <span>ズーム感度</span><input type="range" data-zoom-sens min="0.1" max="3" step="0.1" value="1" style="flex:1;min-width:60px">
@@ -898,4 +905,4 @@ def build_viewer_html(result: PreviewResult, height_px: int = 720, layer_panel: 
 <div id="stage"><svg id="cv" xmlns="{SVG_NS}" viewBox="0 0 {w} {h}" preserveAspectRatio="xMidYMid meet">
 <rect x="0" y="0" width="{w}" height="{h}" fill="#000"/>{body}{hits_layer}</svg>
 <div id="note">線幅は拡大しても一定です</div></div>
-</div>{search_extra}<script>{_VIEWER_JS}</script></body></html>"""
+</div>{search_extra}{extra_html}<script>{_VIEWER_JS}</script></body></html>"""
