@@ -1,6 +1,7 @@
 """図面 viewer に書き込みの層を重ねる部品（streamlit 依存のビュー層）。
 
-viewer の HTML（`build_viewer_html()`）に `review_html_parts()` の2つの文字列を差し込み、`mount_review_viewer()` で
+viewer の HTML（`build_viewer_html()`）に `review_html_parts()` の2つの文字列を差し込み（左パネルの先頭には ON/OFF
+ボタン。道具と一覧は図面の右のパネル）、`mount_review_viewer()` で
 iframe として表示する。画面の操作のたびに、書き込みの一覧（SVG 座標）が `on_message` に渡る。
 JS・CSS は `view/assets/review_*`。正本は DXF-diff-manager で、DXF-browser-viewer はバイト一致のコピー。
 """
@@ -24,7 +25,8 @@ def _read_asset(name):
 
 
 def review_panel_html(status_controls: bool) -> str:
-    """左パネルの「書き込み」欄。status_controls=True で、対応済みの切り替えと作成者の表示を出す。"""
+    """左パネルに置く「書き込み」の ON/OFF ボタンと、書き込みの右パネル（道具と一覧）。右パネルは JS が図面の右へ移す。
+    status_controls=True で、対応済みの切り替えと作成者の表示を出す。"""
     tools = "".join(f'<button data-rv-tool="{key}">{label}</button>' for key, label in _TOOLS)
     colors = "".join(
         f'<button class="rv-swatch" data-rv-color="{key}" title="{_COLOR_LABELS[key]}" aria-label="{_COLOR_LABELS[key]}" '
@@ -33,16 +35,24 @@ def review_panel_html(status_controls: bool) -> str:
               '<label><input type="checkbox" data-rv-hide-done><span>対応済みを隠す</span></label>'
               '<div id="rv-info"></div>') if status_controls else ""
     palette = json.dumps({key: screen for key, (_aci, screen) in COLORS.items()})
-    return (f"<div id=\"rv-panel\" data-colors='{palette}' data-status=\"{int(status_controls)}\">"
-            f"<h4>書き込み</h4>{tools}<div>{colors}</div>"
+    return ('<button data-rv-toggle>書き込み</button>'
+            f"<div id=\"rv-panel\" data-colors='{palette}' data-status=\"{int(status_controls)}\">"
+            '<div class="rv-tools"><button data-rv-close>書き込みを終える</button>'
+            f"<div>{tools}</div><div>{colors}</div>"
             '<div><button data-rv-undo disabled>元に戻す</button><button data-rv-delete disabled>削除</button></div>'
+            '<div>文字の大きさ <select data-rv-textsize><option value="view">今の表示に合わせる</option>'
+            '<option value="full">全体表示でも読める</option></select></div>'
+            '<div>選んだ文字 <button data-rv-smaller disabled>A−</button><button data-rv-larger disabled>A＋</button></div>'
             f"{status}"
-            '<div class="rv-name">記入者の名前</div><input type="text" data-rv-name maxlength="100">'
-            '<div data-rv-count style="color:#aaa;margin-top:4px"></div></div>')
+            '<div class="rv-name">記入者の名前</div><input type="text" data-rv-name maxlength="100"></div>'
+            '<div class="rv-listhead"><button data-rv-prev>◀ 前</button><button data-rv-next>次 ▶</button>'
+            '<span data-rv-count style="color:#aaa;font-size:11px"></span></div>'
+            '<div data-rv-list></div></div>')
 
 
 def review_html_parts(status_controls: bool):
     """`build_viewer_html(extra_html=…, side_top_html=…)` に渡す (extra_html, side_top_html)。
+    side_top_html は ON/OFF ボタンと右パネル（JS が起動時に図面の右へ移す）。
 
     書き込みの JS は、DOM が組み上がってから動かす（viewer の JS が別ウィンドウ用に HTML を控えるのは、
     その前なので、別ウィンドウにも同じ JS が入り、そこでは閲覧専用になる）。"""

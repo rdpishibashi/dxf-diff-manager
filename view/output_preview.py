@@ -40,7 +40,7 @@ def render_circuit_preview_html(dxf_data: bytes, space: str = SPACE_PAPER_LABEL)
     space は「用紙（ICADSX Layout）」か「モデル」（`dxf_preview.SPACE_LABELS`）。用紙は、差分DXFがペーパースペース
     「ICADSX Layout」を持つときだけ描かれる（持たなければモデル空間）。
     戻り値: (html, 日本語フォントがあるか, 描画対象が空か, 差分DXFがペーパースペースを持つか, 描いたレイアウト名〈モデル空間は None〉,
-    DXF → SVG の行列〈描くものが無いときは None〉)。html には書き込みの層と左パネルの「書き込み」欄が入る。
+    DXF → SVG の行列〈描くものが無いときは None〉)。html には書き込みの層と、左パネルの ON/OFF ボタン・右パネル（道具と一覧）が入る。
     """
     result = render_layers_svg(dxf_data, layout_name=layout_for_space(space))
     extra, side = review_viewer.review_html_parts(status_controls=False)
@@ -338,7 +338,7 @@ def _render_circuit_previews(successful_results):
     """「回路差分プレビュー」の開閉枠。出力ファイルごとに「表示」トグルがあり、ON のときだけ描画する。"""
     with st.expander("回路差分プレビュー", expanded=False):
         st.caption("「差分抽出結果」の出力ファイルごとに、表示を ON にすると図面をブラウザ内に描画します。「他図面の表示」で別の図面（DXF・PDF、何枚でも）を並べて表示することもできます。入れた図面は、表示を OFF にしても保持され、ダウンロードする ZIP に参照図面として入ります（消すのは各出力の「リセット」のときだけです）。")
-        st.caption("左の「書き込み」で、図面に雲形・四角・丸・矢印・ペン・文字を書き込めます。書き込みは、ダウンロードする ZIP の差分DXF（レイヤー REVIEW）に入ります。")
+        st.caption("左の「書き込み」を ON にすると右に道具と一覧が出て、図面に雲形・四角・丸・矢印・ペン・文字を書き込めます。書き込みは、ダウンロードする ZIP の差分DXF（レイヤー REVIEW）に入ります。")
         for r in successful_results:
             out_name = r['output_filename']
             col_name, col_toggle = st.columns([5, 1], vertical_alignment="center")

@@ -84,13 +84,22 @@ function reviewStep(ids, current, direction) {
   var COLORS = JSON.parse(panel.getAttribute('data-colors'));
   var STATUS = panel.getAttribute('data-status') === '1';
   var POPUP = window.name.indexOf('dxfPreviewPopup') === 0;
-  var NAME_KEY = 'dxfReviewName';
+  var toggle = document.querySelector('[data-rv-toggle]'), wrap = document.getElementById('wrap');
+  var listBox = panel.querySelector('[data-rv-list]');
+  var NAME_KEY = 'dxfReviewName', PANEL_KEY = 'dxfReviewPanel', SIZE_KEY = 'dxfReviewTextSize';
+  var FULL = svg.getAttribute('viewBox').split(' ').map(Number);  // 起動時（全体表示）の範囲
+  var on = false, lastBadgeScale = 0;
   var items = [], history = [], tool = 'move', color = 'red', selected = null, drag = null, editor = null, hideDone = false;
   var lastPress = null;
   var nameInput = panel.querySelector('[data-rv-name]');
   var layer = document.createElementNS(NS, 'g');
   layer.id = 'review';
   svg.appendChild(layer);
+  // 右パネルは #stage の外に置く（#stage の中だと、書き込みの pointer の受け口と競合する）。#wrap の中なので全画面でも出る
+  wrap.appendChild(panel);
+
+  function stored(key) { try { return localStorage.getItem(key); } catch (err) { return null; } }
+  function store(key, value) { try { localStorage.setItem(key, value); } catch (err) {} }
 
   function el(tag, attrs) {
     var e = document.createElementNS(NS, tag);
@@ -119,7 +128,28 @@ function reviewStep(ids, current, direction) {
     return t;
   }
   function find(id) { for (var i = 0; i < items.length; i++) if (items[i].id === id) return items[i]; return null; }
-  function addItem(a) {
+  function badgeTransform(badge, scale) {
+    badge.setAttribute('transform', 'translate(' + badge.getAttribute('data-x') + ' ' + badge.getAttribute('data-y') + ') scale(' + scale + ')');
+  }
+  // 番号の丸印（画面では常に同じ大きさ。拡大率が変わったら scale だけを直す）
+  function addBadge(g, a, number) {
+    var at = reviewBadgeAnchor(a), badge = el('g', { 'class': 'rv-badge', 'data-x': at.x, 'data-y': at.y });
+    badge.appendChild(el('circle', { cx: at.dx, cy: 0, r: 9, fill: '#000', stroke: COLORS[a.color], 'stroke-width': 1.5 }));
+    var label = el('text', { x: at.dx, y: 4, 'text-anchor': 'middle', 'font-size': 11, fill: COLORS[a.color] });
+    label.textContent = number;
+    badge.appendChild(label);
+    badgeTransform(badge, lastBadgeScale);
+    g.appendChild(badge);
+  }
+  function updateBadges() {
+    var matrix = svg.getScreenCTM();
+    if (!matrix || !matrix.a) return;
+    var scale = 1 / matrix.a;
+    if (scale === lastBadgeScale) return;
+    lastBadgeScale = scale;
+    layer.querySelectorAll('.rv-badge').forEach(function (badge) { badgeTransform(badge, scale); });
+  }
+  function addItem(a, number) {
     var g = el('g', { 'class': 'rv-item' + (a.status === 'done' ? ' rv-done' : '') + (a.id === selected ? ' rv-sel' : '') });
     g.setAttribute('data-id', a.id);
     layer.appendChild(g);
@@ -131,6 +161,7 @@ function reviewStep(ids, current, direction) {
         g.insertBefore(el('rect', { x: box.x - pad, y: box.y - pad, width: box.width + pad * 2,
           height: box.height + pad * 2, 'class': 'rv-bg' }), t);
       } catch (err) {}
+      if (number) addBadge(g, a, number);
       return;
     }
     var hit = shape(a), line = shape(a);
@@ -139,24 +170,103 @@ function reviewStep(ids, current, direction) {
     line.setAttribute('stroke', COLORS[a.color]);
     g.appendChild(hit);
     g.appendChild(line);
+    if (number) addBadge(g, a, number);
   }
+  function hidden(a) { return hideDone && a.status === 'done'; }
   function draw() {
     while (layer.firstChild) layer.removeChild(layer.firstChild);
-    items.forEach(function (a) { if (!(hideDone && a.status === 'done')) addItem(a); });
+    var matrix = svg.getScreenCTM();
+    if (matrix && matrix.a) lastBadgeScale = 1 / matrix.a;
+    // 番号は一覧の順（隠しても詰めない）。書き込みを ON にしている間と、別ウィンドウで出す
+    items.forEach(function (a, index) { if (!hidden(a)) addItem(a, on || POPUP ? index + 1 : 0); });
     if (drag && drag.draft && drag.draft.pts.length > 1) addItem(drag.draft);
     window.__reviewItems = items;
     refresh();
   }
 
+  new MutationObserver(updateBadges).observe(svg, { attributes: true, attributeFilter: ['viewBox'] });
+  if (window.ResizeObserver) new ResizeObserver(updateBadges).observe(stage);
+
   if (POPUP) {  // 別ウィンドウは閲覧専用。開いた時点の書き込みを写す
     try { items = JSON.parse(JSON.stringify(window.opener.__reviewItems || [])); } catch (err) {}
     panel.style.display = 'none';
+    toggle.style.display = 'none';
     function refresh() {}
     draw();
     return;
   }
 
+  function textSizeMode() { return panel.querySelector('[data-rv-textsize]').value; }
+  function renderList() {
+    var ids = visibleIds();
+    listBox.textContent = '';
+    items.forEach(function (a, index) {
+      if (hidden(a)) return;
+      var row = document.createElement('div');
+      row.className = 'rv-row' + (a.id === selected ? ' rv-sel' : '') + (a.status === 'done' ? ' rv-done' : '');
+      row.setAttribute('data-id', a.id);
+      var num = document.createElement('span');
+      num.className = 'rv-num';
+      num.style.borderColor = num.style.color = COLORS[a.color];
+      num.textContent = index + 1;
+      var label = document.createElement('span');
+      label.className = 'rv-label';
+      label.textContent = reviewListLabel(a);
+      var who = document.createElement('span');
+      who.className = 'rv-who';
+      who.textContent = (a.author || '') + (a.status === 'done' ? ' 対応済み' : '');
+      row.appendChild(num);
+      row.appendChild(label);
+      row.appendChild(who);
+      row.addEventListener('click', function () { focusItem(a.id); });
+      listBox.appendChild(row);
+    });
+    if (!ids.length) {
+      var empty = document.createElement('div');
+      empty.className = 'rv-empty';
+      empty.textContent = '書き込みはありません';
+      listBox.appendChild(empty);
+    }
+    panel.querySelector('[data-rv-prev]').disabled = panel.querySelector('[data-rv-next]').disabled = !ids.length;
+    var current = listBox.querySelector('.rv-row.rv-sel');  // scrollIntoView は親の画面まで動かすので使わない
+    if (current) {
+      var top = current.offsetTop - listBox.offsetTop;
+      if (top < listBox.scrollTop) listBox.scrollTop = top;
+      else if (top + current.offsetHeight > listBox.scrollTop + listBox.clientHeight)
+        listBox.scrollTop = top + current.offsetHeight - listBox.clientHeight;
+    }
+  }
+  function visibleIds() { return items.filter(function (a) { return !hidden(a); }).map(function (a) { return a.id; }); }
+  // 一覧の行・前／次: 選んで、その場所へ拡大する
+  function focusItem(id) {
+    var a = find(id);
+    if (!a) return;
+    if (editor) editor.el.blur();
+    selected = id;
+    tool = 'move';
+    draw();
+    var shape = layer.querySelector('.rv-item.rv-sel .rv-line, .rv-item.rv-sel .rv-bg');
+    if (!shape) return;
+    var box = shape.getBBox(), view = svg.getBoundingClientRect();
+    svg.dispatchEvent(new CustomEvent('dxfview',
+      { detail: reviewFocusView([box.x, box.y, box.width, box.height], a.size, a.type === 'text', view.width, view.height, FULL) }));
+  }
+  function setOn(value) {
+    on = value;
+    if (!on) {
+      if (editor) editor.el.blur();
+      selected = null;
+      tool = 'move';
+      drag = null;
+    }
+    wrap.classList.toggle('rv-on', on);
+    store(PANEL_KEY, on ? '1' : '0');
+    draw();
+  }
+
   function refresh() {
+    toggle.textContent = '書き込み' + (items.length ? '（' + items.length + '件）' : '');
+    toggle.classList.toggle('on', on);
     panel.querySelectorAll('[data-rv-tool]').forEach(function (b) {
       b.classList.toggle('on', b.getAttribute('data-rv-tool') === tool); });
     panel.querySelectorAll('[data-rv-color]').forEach(function (b) {
@@ -165,6 +275,9 @@ function reviewStep(ids, current, direction) {
     var current = selected ? find(selected) : null;
     panel.querySelector('[data-rv-undo]').disabled = !history.length;
     panel.querySelector('[data-rv-delete]').disabled = !current;
+    panel.querySelector('[data-rv-smaller]').disabled = panel.querySelector('[data-rv-larger]').disabled =
+      !(current && current.type === 'text');
+    renderList();
     var done = items.filter(function (a) { return a.status === 'done'; }).length;
     panel.querySelector('[data-rv-count]').textContent =
       '書き込み ' + items.length + ' 件' + (STATUS && done ? '（対応済み ' + done + ' 件）' : '');
@@ -247,7 +360,10 @@ function reviewStep(ids, current, direction) {
     input.style.left = Math.max(0, Math.min(clientX - box.left, box.width - 270)) + 'px';
     input.style.top = Math.max(0, Math.min(clientY - box.top, box.height - 80)) + 'px';
     stage.appendChild(input);
-    editor = { el: input, p: p, id: item ? item.id : null, size: 14 * unitsPerPx(), color: color, cancel: false };
+    var rect = svg.getBoundingClientRect();
+    var fullUnits = Math.max(FULL[2] / rect.width, FULL[3] / rect.height);  // 全体表示の 1px の大きさ
+    editor = { el: input, p: p, id: item ? item.id : null, color: color, cancel: false,
+      size: 14 * (textSizeMode() === 'full' ? fullUnits : unitsPerPx()) };
     input.addEventListener('blur', finishEditor);
     input.addEventListener('keydown', function (e) {
       e.stopPropagation();
@@ -278,6 +394,7 @@ function reviewStep(ids, current, direction) {
 
   // viewer の移動・全体表示より先に受ける（capture）。書き込みの操作だけ viewer に渡さない
   stage.addEventListener('pointerdown', function (e) {
+    if (!on) return;
     if (editor) {
       if (e.target !== editor.el) { e.stopPropagation(); e.preventDefault(); editor.el.blur(); }
       return;
@@ -345,14 +462,15 @@ function reviewStep(ids, current, direction) {
   }, true);
   stage.addEventListener('pointercancel', function () { drag = null; draw(); }, true);
   stage.addEventListener('dblclick', function (e) {
+    if (!on) return;
     if (tool === 'move' && !itemAt(e)) return;  // 図面の上は viewer の「全体表示」
     e.stopPropagation();
   }, true);
 
   document.addEventListener('keydown', function (e) {
-    if (editor) return;
+    if (!on || editor) return;
     var tag = (e.target && e.target.tagName) || '';
-    if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
     if ((e.ctrlKey || e.metaKey) && String(e.key).toLowerCase() === 'z') { e.preventDefault(); undo(); }
     else if ((e.key === 'Delete' || e.key === 'Backspace') && selected) { e.preventDefault(); deleteSelected(); }
     else if (e.key === 'Escape') { selected = null; tool = 'move'; draw(); }
@@ -371,6 +489,25 @@ function reviewStep(ids, current, direction) {
         commit(before);
       } else draw();
     }); });
+  toggle.addEventListener('click', function () { setOn(!on); });
+  panel.querySelector('[data-rv-close]').addEventListener('click', function () { setOn(false); });
+  [['[data-rv-prev]', -1], ['[data-rv-next]', 1]].forEach(function (pair) {
+    panel.querySelector(pair[0]).addEventListener('click', function () {
+      var id = reviewStep(visibleIds(), selected, pair[1]);
+      if (id) focusItem(id);
+    }); });
+  [['[data-rv-smaller]', 1 / 1.5], ['[data-rv-larger]', 1.5]].forEach(function (pair) {
+    panel.querySelector(pair[0]).addEventListener('click', function () {
+      var item = selected ? find(selected) : null;
+      if (!item || item.type !== 'text') return;
+      var before = snapshot();
+      item.size *= pair[1];
+      markEdit(item);
+      commit(before);
+    }); });
+  var sizeSelect = panel.querySelector('[data-rv-textsize]');
+  sizeSelect.value = stored(SIZE_KEY) === 'full' ? 'full' : 'view';
+  sizeSelect.addEventListener('change', function () { store(SIZE_KEY, sizeSelect.value); });
   panel.querySelector('[data-rv-undo]').addEventListener('click', undo);
   panel.querySelector('[data-rv-delete]').addEventListener('click', deleteSelected);
   if (STATUS) {
@@ -390,8 +527,8 @@ function reviewStep(ids, current, direction) {
       draw();
     });
   }
-  function storedName() { try { return localStorage.getItem(NAME_KEY) || ''; } catch (err) { return ''; } }
-  function storeName() { try { localStorage.setItem(NAME_KEY, userName()); } catch (err) {} }
+  function storedName() { return stored(NAME_KEY) || ''; }
+  function storeName() { store(NAME_KEY, userName()); }
   nameInput.addEventListener('input', storeName);
   nameInput.addEventListener('change', function () { storeName(); send(); });  // 名前が空の書き込みに後から名前を入れる
 
@@ -401,6 +538,6 @@ function reviewStep(ids, current, direction) {
     if (!nameInput.value) nameInput.value = storedName() || e.data.defaultName || '';
     draw();
   });
-  draw();
+  setOn(stored(PANEL_KEY) === '1');
   parent.postMessage({ rdpiReview: 'ready' }, '*');
 })();

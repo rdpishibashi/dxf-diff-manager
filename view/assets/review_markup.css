@@ -1,5 +1,27 @@
-/* 書き込みの層と左パネル（viewer の iframe の中で使う。viewer の CSS の button・#side label の指定が効く） */
-#rv-panel{border-bottom:1px solid #444;margin-bottom:6px;padding-bottom:6px}
+/* 書き込みの層・左の ON/OFF ボタン・右パネル（viewer の iframe の中で使う。viewer の CSS の button の指定が効く） */
+[data-rv-toggle]{width:100%;margin:0 0 8px;padding:6px 8px;font-size:13px}
+[data-rv-toggle].on{background:#0365C0;border-color:#4d9ae0;color:#fff}
+#rv-panel{display:none;width:260px;flex:none;flex-direction:column;box-sizing:border-box;min-height:0;
+  background:#1c1c1c;border-left:1px solid #333;color:#ddd}
+#wrap.rv-on #rv-panel{display:flex}
+#rv-panel .rv-tools{flex:none;padding:8px;border-bottom:1px solid #444}
+#rv-panel label{display:flex;align-items:center;gap:6px;margin:3px 0;cursor:pointer}
+#rv-panel select{background:#111;color:#ddd;border:1px solid #555;border-radius:4px;font-size:12px;padding:2px}
+#rv-panel [data-rv-close]{width:100%;margin:0 0 6px}
+.rv-listhead{flex:none;display:flex;align-items:center;gap:4px;padding:6px 8px;border-bottom:1px solid #333}
+.rv-listhead [data-rv-count]{margin-left:auto}
+[data-rv-list]{flex:1;min-height:60px;overflow:auto;padding:4px 0}
+.rv-row{display:flex;align-items:center;gap:6px;padding:4px 8px;cursor:pointer;font-size:12px}
+.rv-row:hover{background:#2a2a2a}
+.rv-row.rv-sel{background:#0b3d6b}
+.rv-row.rv-done .rv-label,.rv-row.rv-done .rv-num{opacity:.45}
+.rv-num{flex:none;min-width:18px;height:18px;line-height:17px;text-align:center;border:1.5px solid;border-radius:9px;
+  background:#000;font-size:11px}
+.rv-label{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.rv-who{flex:none;max-width:80px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#888;font-size:11px}
+.rv-empty{color:#888;padding:4px 8px;font-size:12px}
+/* 幅が狭いとき（他図面を左右に並べたときなど）は、ON の間だけ左パネルの代わりに右パネルを出し、図面の幅を保つ */
+@media (max-width:900px){#wrap.rv-on #side{display:none}#wrap.rv-on #rv-panel{width:230px}}
 #rv-panel button.on{background:#0365C0;border-color:#4d9ae0;color:#fff}
 #rv-panel button:disabled{opacity:.4;cursor:default}
 #rv-panel .rv-swatch{width:26px;height:22px;padding:0;vertical-align:middle}
@@ -8,7 +30,9 @@
   border-radius:4px;padding:4px 6px;font-size:13px}
 #rv-panel .rv-name{font-size:12px;color:#aaa;margin:4px 0 2px}
 #rv-info{color:#aaa;font-size:11px;white-space:pre-line;margin-top:4px;line-height:1.5}
-#review .rv-item{pointer-events:visiblePainted;cursor:move}
+#review .rv-item{pointer-events:visiblePainted;cursor:inherit}
+#wrap.rv-on #review .rv-item{cursor:move}
+#review .rv-badge text{font-family:sans-serif;pointer-events:none}
 #review .rv-line{fill:none;stroke-width:2px;vector-effect:non-scaling-stroke;stroke-linecap:round;stroke-linejoin:round}
 #review .rv-hit{fill:none;stroke:transparent;stroke-width:12px;vector-effect:non-scaling-stroke;pointer-events:stroke}
 #review .rv-sel .rv-hit{stroke:#fff;stroke-opacity:.35}
@@ -18,6 +42,6 @@
 #review .rv-done{opacity:.35}
 #cv.dim #review{opacity:.45}  /* 検索中は薄くし、赤い検索結果と紛れないようにする */
 #cv.rv-draw{cursor:crosshair}
-#cv.rv-draw #review .rv-item{cursor:crosshair}
+#wrap.rv-on #cv.rv-draw #review .rv-item{cursor:crosshair}
 textarea.rv-input{position:absolute;z-index:9;width:260px;height:72px;background:#fffbe6;color:#000;border:2px solid #0365C0;
   border-radius:4px;font-size:13px;padding:4px;box-sizing:border-box}
