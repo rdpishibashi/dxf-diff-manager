@@ -28,6 +28,7 @@ import pytest
 from streamlit.testing.v1 import AppTest
 
 from model import review_markup
+from view import download as download_view
 from view import review_viewer
 
 APP_PATH = os.path.join(_ROOT, 'app.py')
@@ -128,7 +129,7 @@ def test_changing_items_after_confirmation_requires_confirming_again(tmp_path, v
 
     _draw(at, viewers, 'rect', 'ellipse')
     assert [b for b in at.button if b.key == 'confirm_zip_basename']
-    assert not at.get('download_button')
+    assert not at.get('bidi_component')  # 確定し直すまで保存ボタンは出ない（viewer は差し替えているので数に入らない）
     _confirm(at)
 
     _draw(at, viewers)  # 全部消す
@@ -164,3 +165,23 @@ def test_paper_and_model_items_are_kept_apart_and_both_saved(tmp_path, viewers):
 
     spaces = review_markup.read_reviews(_members(_download_data(at))[PAIR_OUTPUT]).spaces
     assert {k: len(v) for k, v in spaces.items()} == {PAPER: 1, None: 2}
+
+
+def test_download_is_marked_done_only_when_the_save_button_reports_saved(tmp_path, viewers, monkeypatch):
+    """保存ボタンには確定した名前と ZIP が渡り、保存できたと返った実行でだけ「ダウンロード済み」になる。"""
+    calls, result = [], [None]
+
+    def fake_save(label, data, file_name, mime, key, picker_id):
+        calls.append((label, data, file_name, mime))
+        return result[0]
+
+    monkeypatch.setattr(download_view, 'save_button', fake_save)
+    at = _screen(tmp_path)
+    at.text_input(key='zip_basename_input').set_value('review_01').run()
+    _confirm(at)
+    assert calls[-1] == ('ZIPでダウンロード', at.session_state['zip_data'], 'review_01.zip', 'application/zip')
+    assert not at.session_state['downloaded']  # キャンセル・未操作は完了にしない
+
+    result[0] = {'name': 'chosen.zip', 'method': 'picker'}
+    at.run()
+    assert at.session_state['downloaded']

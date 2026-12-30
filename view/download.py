@@ -10,6 +10,7 @@ from model.reference_drawings import build_download_zip
 from model.review_markup import write_reviews
 from view.common import md_plain
 from view.output_preview import read_zip_member
+from view.save_button import save_button
 
 
 # ペアリング方式（step1_mode）と、ZIPファイル名に使う "Type A/B/C" 表記の対応。
@@ -176,13 +177,13 @@ def _render_generated_files_note(settings):
 def render_download_step(ref_files_by_output, settings, review_stores=None):
     """Step 5: ZIP 名の入力・確定・ダウンロードボタンと、生成ファイルの説明を出す。
 
-    st.download_button はクリック時にサーバーへ再接続してファイル名を再計算しない——直前の rerun で
-    レンダリングされた内容をブラウザがそのままダウンロードするだけなので、入力欄を編集した直後
+    ダウンロードのボタンはクリック時にサーバーへ再接続してファイル名を再計算しない——直前の rerun で
+    渡した内容と名前をブラウザがそのまま保存するだけなので、入力欄を編集した直後
     （Enter/blur で確定する前）に押すと、編集前のファイル名でダウンロードされてしまう。そこで
     「ファイル名を確定」ボタンを唯一の確定手段にする。通常の st.button はクリックのたびにその時点の
     全ウィジェットの値（未確定の編集中テキストも含む）を携えて rerun するので、このボタンを経由
-    させれば最新の入力値を zip_basename_confirmed に確実に反映できる。st.download_button には
-    常にこの確定済みの値だけを渡す。
+    させれば最新の入力値を zip_basename_confirmed に確実に反映できる。ダウンロードのボタン
+    （`view/save_button.py`。保存先を選べる）には常にこの確定済みの値だけを渡す（保存ウィンドウの初期値になる）。
 
     ボタン表示（streamlit スキル §11 の動的ボタン色分けパターン）: 未確定の間（zip_basename_confirmed が
     None、または入力欄の現在値と一致しない間）は「ファイル名を確定」のみ青色（primary）で表示し、
@@ -233,17 +234,13 @@ def render_download_step(ref_files_by_output, settings, review_stores=None):
                                   review_signature, review_stores)
         st.caption("「ファイル名を確定」を押すと、上記の内容でダウンロードできるようになります。")
     else:
-        downloaded = st.session_state.get('downloaded', False)
-        st.download_button(
-            label="ZIPでダウンロード",
-            data=st.session_state.get('final_zip_data') or st.session_state.zip_data,
-            file_name=f"{st.session_state.zip_basename_confirmed}.zip",
-            mime="application/zip",
-            key="download_zip",
-            type="primary",
-            disabled=downloaded,
-            on_click=lambda: st.session_state.update({'downloaded': True})
-        )
+        # 保存先を選べるボタン。保存できた実行でだけ値が返る（キャンセルは完了にしない）。完了後も押せる
+        saved = save_button(
+            "ZIPでダウンロード", st.session_state.get('final_zip_data') or st.session_state.zip_data,
+            f"{st.session_state.zip_basename_confirmed}.zip", "application/zip",
+            key="download_zip", picker_id="rdpi-dm-zip")
+        if saved:
+            st.session_state.downloaded = True
         st.caption(f"ダウンロードされるファイル名: **{st.session_state.zip_basename_confirmed}.zip**")
 
     # オプション設定の情報を表示

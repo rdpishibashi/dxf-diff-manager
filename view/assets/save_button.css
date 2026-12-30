@@ -1,0 +1,10 @@
+.rdpi-save { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; font-family: inherit; }
+.rdpi-save button {
+  background: var(--st-primary-color, #0365C0); color: #fff; border: 1px solid var(--st-primary-color, #0365C0);
+  border-radius: var(--st-button-radius, 0.5rem); padding: 0.4rem 0.9rem; font-size: 1rem; font-family: inherit;
+  cursor: pointer; min-height: 2.5rem;
+}
+.rdpi-save button:hover { filter: brightness(1.1); }
+.rdpi-save button:disabled { opacity: .5; cursor: progress; }
+.rdpi-save span { font-size: 0.875rem; opacity: .8; }
+.rdpi-save span.err { color: #d93025; opacity: 1; }
