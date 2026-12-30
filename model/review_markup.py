@@ -236,7 +236,9 @@ def _parse(entity) -> Optional[dict]:
 
 
 def read_reviews(dxf_bytes: bytes) -> ReviewData:
-    """DXF の書き込みを読む。読めない DXF は例外をそのまま上げる。"""
+    """DXF の書き込みを読む。読めない DXF は例外をそのまま上げる（`REVIEW` の文字が無ければ解析しない）。"""
+    if REVIEW_LAYER.encode("ascii") not in dxf_bytes:
+        return ReviewData()
     doc = _read_doc(dxf_bytes)
     data, seen = ReviewData(), set()
     for space, layout in _spaces(doc):
@@ -364,6 +366,7 @@ class ReviewStore:
         self.spaces = {space: list(items) for space, items in data.spaces.items()}
         self.history = {item["id"]: item for items in self.spaces.values() for item in items}
         self.foreign = data.foreign
+        self._loaded_signature = self.signature()
 
     def apply(self, space, screen_items, transform, name: str, now: str, track_edits: bool) -> None:
         """space（`None` はモデル空間）の画面の一覧を反映する。壊れた項目は捨てる。"""
@@ -382,7 +385,12 @@ class ReviewStore:
 
     def signature(self) -> str:
         """書き込みの中身を表す値（変わると、出力をやり直す）。何も無ければ空文字。"""
-        content = sorted((str(space), items) for space, items in self.spaces.items() if items)
+        content = sorted((str(space), [{k: v for k, v in item.items() if k != "mine"} for item in items])
+                         for space, items in self.spaces.items() if items)
         if not content:
             return ""
         return hashlib.sha1(json.dumps(content, sort_keys=True, ensure_ascii=False).encode("utf-8")).hexdigest()
+
+    def changed(self) -> bool:
+        """読み込んだ時（無ければ空）から中身が変わったか。"""
+        return self.signature() != self._loaded_signature

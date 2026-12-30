@@ -295,7 +295,11 @@ def test_store_starts_from_the_reviews_in_a_file():
     transform = render_layers_svg(_diff_dxf()).transform
     store = rm.ReviewStore(rm.read_reviews(saved))
     shown = store.screen_items(None, transform)
+    assert not store.changed()
+    store.apply(None, shown, transform, "別の人", "t", track_edits=True)  # 同じ一覧が届いただけ
+    assert not store.changed()
     store.apply(None, [], transform, "別の人", "t", track_edits=True)
+    assert store.changed()
     store.apply(None, shown, transform, "別の人", "t", track_edits=True)
     assert (store.spaces[None][0]["author"], store.spaces[None][0]["editor"]) == ("元の人", "")
 
