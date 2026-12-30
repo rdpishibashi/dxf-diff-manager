@@ -21,6 +21,7 @@ AppTest（Playwright は使わない）。見た目そのものは実ブラウ�
     cd DXF-diff-manager
     python -m pytest tests/regression/spec/test_step4_step5_screen.py -v
 """
+import json
 import os
 import re
 import sys
@@ -67,6 +68,16 @@ def screen(tmp_path):
     return at
 
 
+def _save_button_labels(at):
+    """保存先を選べるダウンロードボタン（`view/save_button.py` の部品）のラベル。部品の data はヘッダー長＋ヘッダー＋本体。"""
+    labels = []
+    for part in at.get('bidi_component'):
+        data = part.proto.bytes
+        if data:
+            labels.append(json.loads(data[4:4 + int.from_bytes(data[:4], 'big')])['label'])
+    return labels
+
+
 def _button_keys(at):
     return [b.key for b in at.button]
 
@@ -94,12 +105,12 @@ def test_output_preview_sections_and_circuit_toggle(screen):
     assert '回路差分プレビュー' in labels
     assert 'diff_labels.xlsx プレビュー' in labels
     assert [(t.key, t.label) for t in screen.toggle] == [(PAIR_TOGGLE, '表示'), (NEW_ONLY_TOGGLE, '表示')]
-    assert not screen.get('iframe')  # 表示 OFF の間は描かない
+    assert not screen.get('bidi_component')  # 表示 OFF の間は描かない
 
     screen.toggle(key=PAIR_TOGGLE).set_value(True).run()
     assert not screen.exception, [e.value for e in screen.exception]
     assert not screen.warning
-    assert len(screen.get('iframe')) == 1  # 図面を描いた
+    assert len(screen.get('bidi_component')) == 1  # 図面を描いた（書き込みつきの viewer）
 
     sheet = screen.selectbox(key='diff_labels_preview_sheet')
     assert sheet.options == ['Summary', 'EE1234-567-01B', 'EE7777-100-01A']
@@ -114,23 +125,23 @@ def test_zip_name_confirmation_and_download_button(screen):
     assert re.fullmatch(r'dxf_diff_results_\d{8}_\d{4}', default_name)
     # 未確定の間は「ファイル名を確定」だけで、ダウンロードボタンは出ない
     assert 'confirm_zip_basename' in _button_keys(screen)
-    assert not screen.get('download_button')
+    assert not _save_button_labels(screen)
 
     screen.text_input(key='zip_basename_input').set_value('mytest_01').run()
     screen.button(key='confirm_zip_basename').click().run()
     assert 'confirm_zip_basename' not in _button_keys(screen)
-    assert [d.proto.label for d in screen.get('download_button')] == ['ZIPでダウンロード']
+    assert _save_button_labels(screen) == ['ZIPでダウンロード']
     assert screen.caption[-1].value == 'ダウンロードされるファイル名: **mytest_01.zip**'
 
     # 確定後に名前を編集すると、また未確定に戻る
     screen.text_input(key='zip_basename_input').set_value('mytest_02').run()
     assert 'confirm_zip_basename' in _button_keys(screen)
-    assert not screen.get('download_button')
+    assert not _save_button_labels(screen)
 
 
 def test_restart_clears_results_and_returns_to_start(screen):
     screen.toggle(key=PAIR_TOGGLE).set_value(True).run()
-    assert len(screen.get('iframe')) == 1
+    assert len(screen.get('bidi_component')) == 1
 
     screen.button(key='restart_button').click().run()
     assert not screen.exception, [e.value for e in screen.exception]

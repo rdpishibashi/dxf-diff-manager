@@ -292,3 +292,33 @@ def test_render_drawing_svg_explicit_layout_name_is_reported_and_default_is_none
     data = _make_paper_layout_dxf()
     assert render_drawing_svg(data, layout_name=PAPER_LAYOUT).layout_name == PAPER_LAYOUT
     assert render_drawing_svg(data).layout_name is None
+
+
+def test_extra_html_and_side_top_html_only_insert_text():
+    """レビュー書き込みの差し込み口: 既定の HTML は変わらず、指定した文字列は左パネルの先頭と viewer の JS の直前にだけ入る。"""
+    result = render_layers_svg(_make_dxf(["ADDED", "DELETED"]))
+    plain = build_viewer_html(result)
+    added = build_viewer_html(result, extra_html="<!--extra-->", side_top_html="<!--side-->")
+    assert added.replace("<!--extra-->", "").replace("<!--side-->", "") == plain
+    assert added.index('<div id="side"') < added.index("<!--side-->") < added.index("<h4>表示プリセット</h4>")
+    assert added.index("<!--extra-->") < added.rindex("<script>")
+
+
+def test_transform_maps_dxf_coordinates_to_svg_view_box():
+    """`PreviewResult.transform`（DXF → SVG の行列）で、DXF の点が描いた SVG の中に写る。描くものが無ければ None。"""
+    from ezdxf.math import Matrix44, Vec3
+
+    result = render_layers_svg(_make_dxf(["ADDED"]))  # (0,0)-(5,5) の線1本
+    m = Matrix44(result.transform)
+    w, h = result.view_box
+    start, end = m.transform(Vec3(0, 0, 0)), m.transform(Vec3(5, 5, 0))
+    assert -1 <= start.x <= w + 1 and -1 <= start.y <= h + 1
+    assert -1 <= end.x <= w + 1 and -1 <= end.y <= h + 1
+    assert end.x > start.x and end.y < start.y  # DXF の右上は SVG では右・上（y は下向き）
+    assert render_layers_svg(_make_dxf([])).transform is None
+
+
+def test_viewer_accepts_a_view_range_from_outside():
+    """書き込みの一覧はその場所へ拡大する。viewer は表示範囲を内部に持つので、受け口（`dxfview`）が要る。"""
+    from model.dxf_preview import _VIEWER_JS
+    assert "svg.addEventListener('dxfview',function(e){vb=e.detail.slice();apply();});" in _VIEWER_JS

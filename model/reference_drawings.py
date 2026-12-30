@@ -76,15 +76,17 @@ def fill_reference_column(xlsx_bytes: bytes, refs_by_output: Dict[str, List[str]
 
 def build_download_zip(zip_data: bytes,
                        refs_by_output: Dict[str, List[Tuple[str, bytes]]],
-                       diff_labels_filename: str) -> bytes:
-    """Step 4 の ZIP に参照図面を加えた ZIP を返す。
+                       diff_labels_filename: str,
+                       replacements: Optional[Dict[str, bytes]] = None) -> bytes:
+    """Step 4 の ZIP に参照図面を加え、書き込みのある差分DXFを差し替えた ZIP を返す。
 
-    参照図面が1件も無ければ `zip_data` をそのまま返す。あれば、既存メンバーは内容を変えずに
-    コピーし（`diff_labels.xlsx` だけ「参照図面」列を書き込んだ版に差し替え）、
-    `<出力名>/<ファイル名>` を追加する。同じフォルダ内の同名は先の1件だけ。
+    参照図面も差し替えも無ければ `zip_data` をそのまま返す。あれば、既存メンバーは内容を変えずに
+    コピーし（参照図面があるときは `diff_labels.xlsx` を「参照図面」列を書き込んだ版に、replacements の
+    メンバーは渡した内容に差し替え）、`<出力名>/<ファイル名>` を追加する。同じフォルダ内の同名は先の1件だけ。
     """
     refs_by_output = {k: v for k, v in refs_by_output.items() if v}
-    if not refs_by_output:
+    replacements = replacements or {}
+    if not refs_by_output and not replacements:
         return zip_data
 
     out = io.BytesIO()
@@ -94,8 +96,9 @@ def build_download_zip(zip_data: bytes,
                            for k, v in refs_by_output.items()}
         for info in zin.infolist():
             data = zin.read(info.filename)
-            if info.filename == diff_labels_filename:
+            if info.filename == diff_labels_filename and refs_by_output:
                 data = fill_reference_column(data, names_by_output)
+            data = replacements.get(info.filename, data)
             zout.writestr(info, data)
         for output_name, refs in refs_by_output.items():
             folder = reference_folder_name(output_name)

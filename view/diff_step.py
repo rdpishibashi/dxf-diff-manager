@@ -19,7 +19,7 @@ from model.offset_detector import OffsetDetectionConfig
 from model.progress_eta import measure_speed_factor
 from view.common import status_placeholder_after_spinner
 from view.download import render_download_step, render_restart_button
-from view.output_preview import collect_reference_files, render_output_previews
+from view.output_preview import collect_reference_files, collect_review_stores, render_output_previews
 
 # 設定をインポート
 from config import diff_config, label_filter_config
@@ -318,6 +318,7 @@ def render_diff_step(complete_pairs):
         render_output_previews(successful_results, has_diff_labels)
 
         if successful_results:
-            render_download_step(collect_reference_files(successful_results), settings)
+            render_download_step(collect_reference_files(successful_results), settings,
+                                 collect_review_stores(successful_results))
 
         render_restart_button()

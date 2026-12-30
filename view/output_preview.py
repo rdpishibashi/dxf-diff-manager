@@ -13,14 +13,17 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from model.master_ledger import make_dataframe_arrow_compatible
+from model import review_markup
 from model.diff_export import DIFF_LABELS_FILENAME
 from model.dxf_preview import (AUTO_LAYOUT, SPACE_LABELS, SPACE_PAPER_LABEL, SPACE_PAPER_NOTE, SPACE_WIDGET_LABEL,
-                               build_viewer_html, layout_for_space, render_drawing_svg, render_layers_svg)
+                               PAPER_LAYOUT_NAME, build_viewer_html, layout_for_space, render_drawing_svg,
+                               render_layers_svg)
 from model.pdf_preview import render_pdf_svg, build_pdf_viewer_html, DEFAULT_MAX_PAGES
 from model.reference_drawings import detect_drawing_format
 from model.candidate_filter import (
     CANDIDATE_COLUMN, candidate_filter_options, filter_by_candidate,
 )
+from view import review_viewer
 from view.common import md_plain
 
 CIRCUIT_PREVIEW_HEIGHT_PX = 720
@@ -36,11 +39,13 @@ def render_circuit_preview_html(dxf_data: bytes, space: str = SPACE_PAPER_LABEL)
 
     space は「用紙（ICADSX Layout）」か「モデル」（`dxf_preview.SPACE_LABELS`）。用紙は、差分DXFがペーパースペース
     「ICADSX Layout」を持つときだけ描かれる（持たなければモデル空間）。
-    戻り値: (html, 日本語フォントがあるか, 描画対象が空か, 差分DXFがペーパースペースを持つか, 描いたレイアウト名〈モデル空間は None〉)
+    戻り値: (html, 日本語フォントがあるか, 描画対象が空か, 差分DXFがペーパースペースを持つか, 描いたレイアウト名〈モデル空間は None〉,
+    DXF → SVG の行列〈描くものが無いときは None〉)。html には書き込みの層と、左パネルの ON/OFF ボタン・右パネル（道具と一覧）が入る。
     """
     result = render_layers_svg(dxf_data, layout_name=layout_for_space(space))
-    return (build_viewer_html(result, height_px=CIRCUIT_PREVIEW_HEIGHT_PX),
-            result.cjk_font is not None, result.empty, result.has_paper_layout, result.layout_name)
+    extra, side = review_viewer.review_html_parts(status_controls=False)
+    return (build_viewer_html(result, height_px=CIRCUIT_PREVIEW_HEIGHT_PX, extra_html=extra, side_top_html=side),
+            result.cjk_font is not None, result.empty, result.has_paper_layout, result.layout_name, result.transform)
 
 
 # 件数を絞る理由: PDF は1ページ約1MBで、20ページなら1件約20MB。切り替えて見ている図面だけを残す（メモリ節約）
@@ -62,17 +67,62 @@ def render_reference_html(data: bytes, fmt: str):
             result.cjk_font is not None, result.empty), None
 
 
-def show_preview_html(preview):
-    """viewer HTML（`render_*_html` の戻り値）を表示する。注意書き（日本語フォント・大きい図面）付き。"""
+def _show_preview_notes(preview):
+    """viewer の上の注意書き（日本語フォント・大きい図面）。"""
     preview_html, has_cjk_font, is_empty = preview
     if not has_cjk_font and not is_empty:
         st.caption("⚠️ 日本語フォントが見つからないため、日本語の文字はプレビューに表示されません（ダウンロードしたDXFには影響しません）。")
     if len(preview_html) > CIRCUIT_PREVIEW_WARN_BYTES:
         st.caption(f"⚠️ 図面が大きいため表示に時間がかかる場合があります（約 {len(preview_html) / 1024 / 1024:.0f}MB）。")
+
+
+def show_preview_html(preview):
+    """viewer HTML（`render_*_html` の戻り値）を表示する。注意書き（日本語フォント・大きい図面）付き。"""
+    preview_html = preview[0]
+    _show_preview_notes(preview)
     if hasattr(st, "iframe"):  # components.v1.html は廃止予定（st.iframe は新しい Streamlit のみ）
         st.iframe(preview_html, height=CIRCUIT_PREVIEW_HEIGHT_PX)
     else:
         components.html(preview_html, height=CIRCUIT_PREVIEW_HEIGHT_PX)
+
+
+def review_store_key(out_name):
+    return f"circuit_preview_review_{out_name}"
+
+
+def collect_review_stores(successful_results):
+    """出力ファイル名 → 書き込みのある `ReviewStore`。書き込みは「表示」トグルの ON/OFF に関わらず ZIP に入る。"""
+    stores = {}
+    for r in successful_results:
+        store = st.session_state.get(review_store_key(r['output_filename']))
+        if store is not None and store.signature():
+            stores[r['output_filename']] = store
+    return stores
+
+
+def _show_circuit_viewer(out_name, circuit_full):
+    """回路差分の viewer（書き込みつき）。circuit_full は `render_circuit_preview_html()` の戻り値。
+
+    書き込みは出力ごとに `ReviewStore`（DXF 座標）に持つ。部品の key は図面・空間・差分抽出の実行を含める
+    （画面内の下書きが、別の実行の図面に戻らないように）。
+    """
+    preview_html, has_cjk_font, is_empty, has_paper, layout_name, transform = circuit_full
+    if is_empty or transform is None:
+        show_preview_html(circuit_full[:3])
+        return
+    _show_preview_notes(circuit_full[:3])
+    store = st.session_state.setdefault(review_store_key(out_name), review_markup.ReviewStore())
+    if has_paper:
+        st.caption(f"書き込み: 用紙 {store.count(PAPER_LAYOUT_NAME)} 件 ／ モデル {store.count(None)} 件")
+
+    def on_message(message):
+        store.apply(layout_name, message.get("items"), transform, message.get("name", ""),
+                    review_markup.timestamp(), track_edits=False)
+
+    review_viewer.mount_review_viewer(
+        preview_html, key=f"circuit_preview_rv_{out_name}_{layout_name}_{st.session_state.get('zip_generated_at')}",
+        init=[], height=CIRCUIT_PREVIEW_HEIGHT_PX, default_name=review_markup.default_author_name(),
+        on_message=on_message)
 
 
 def reference_store_key(out_name):
@@ -237,20 +287,18 @@ def _render_circuit_preview(out_name):
         st.warning(f"ZIP 内に {out_name} が見つかりません。")
         return
     position, refs, selected = render_other_drawing_controls(out_name)
-    circuit = None
+    circuit = None  # render_circuit_preview_html() の戻り値
     # 表示する空間（用紙／モデル）。ペーパースペース「ICADSX Layout」を持つ差分DXFだけに切替を出す。既定は用紙。
     # 選択は session_state から先に読む（ウィジェットはこの下で作る）。キーは `circuit_preview_` で始め、
     # 「新しい差分抽出を開始」で消える
     space_key = f"circuit_preview_space_{out_name}"
     try:
-        circuit_full = render_circuit_preview_html(
-            dxf_data, st.session_state.get(space_key, SPACE_PAPER_LABEL))
-        circuit = circuit_full[:3]  # show_preview_html は「他図面の表示」と共用（先頭3つだけ渡す）
+        circuit = render_circuit_preview_html(dxf_data, st.session_state.get(space_key, SPACE_PAPER_LABEL))
     except Exception as e:
         st.warning(f"プレビューを表示できませんでした: {e}")
-    if circuit is not None and circuit_full[3]:
+    if circuit is not None and circuit[3]:
         st.radio(SPACE_WIDGET_LABEL, SPACE_LABELS, horizontal=True, key=space_key)
-        if circuit_full[4]:
+        if circuit[4]:
             st.caption(SPACE_PAPER_NOTE)
     # 右・左: 選ばれた1枚だけ。下: 全部を縦に並べる
     # トグル OFF（position が None）のときは他図面を描かない
@@ -264,19 +312,24 @@ def _render_circuit_preview(out_name):
         except Exception as e:
             st.warning(f"他図面 {name} を表示できませんでした: {e}")
 
+    def show_circuit(titled):
+        if titled:
+            st.markdown(md_plain(out_name))
+        _show_circuit_viewer(out_name, circuit)
+
     if not others:
         if circuit is not None:
-            show_preview_html(circuit)
+            show_circuit(titled=False)
     elif position in ("右", "左") and circuit is not None:
-        panels = [(out_name, circuit, None), others[0]]
+        panels = [lambda: show_circuit(titled=True), lambda: _show_panel(*others[0])]
         if position == "左":
             panels.reverse()
         for col, panel in zip(st.columns(2), panels):
             with col:
-                _show_panel(*panel)
+                panel()
     else:
         if circuit is not None:
-            _show_panel(out_name, circuit)
+            show_circuit(titled=True)
         for panel in others:
             _show_panel(*panel)
 
@@ -285,6 +338,7 @@ def _render_circuit_previews(successful_results):
     """「回路差分プレビュー」の開閉枠。出力ファイルごとに「表示」トグルがあり、ON のときだけ描画する。"""
     with st.expander("回路差分プレビュー", expanded=False):
         st.caption("「差分抽出結果」の出力ファイルごとに、表示を ON にすると図面をブラウザ内に描画します。「他図面の表示」で別の図面（DXF・PDF、何枚でも）を並べて表示することもできます。入れた図面は、表示を OFF にしても保持され、ダウンロードする ZIP に参照図面として入ります（消すのは各出力の「リセット」のときだけです）。")
+        st.caption("左の「書き込み」を ON にすると右に道具と一覧が出て、図面に雲形・四角・丸・矢印・ペン・文字を書き込めます。書き込みは、ダウンロードする ZIP の差分DXF（レイヤー REVIEW）に入ります。")
         for r in successful_results:
             out_name = r['output_filename']
             col_name, col_toggle = st.columns([5, 1], vertical_alignment="center")
